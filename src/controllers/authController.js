@@ -180,11 +180,23 @@ async function sendOtp(req, res) {
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
 
-    await sendOtpEmail({ to: normalizedEmail, name: finalName, otp: code });
+    let emailSent = true;
+    try {
+      await sendOtpEmail({ to: normalizedEmail, name: finalName, otp: code });
+    } catch (mailErr) {
+      emailSent = false;
+      console.warn("⚠️ [SMTP Warning] Could not send email via Gmail:", mailErr.message);
+      console.log(`\n========================================`);
+      console.log(`🔑 DEV OTP CODE FOR [${normalizedEmail}]: ${code}`);
+      console.log(`========================================\n`);
+    }
 
     return res.status(200).json({
       success: true,
-      message: "OTP sent successfully. Please check your email."
+      message: emailSent
+        ? "OTP sent successfully. Please check your email."
+        : `Email delivery failed (check terminal for OTP: ${code})`,
+      devOtp: process.env.NODE_ENV !== "production" ? code : undefined
     });
   } catch (error) {
     console.error("Send OTP error:", error);

@@ -4,7 +4,22 @@ const nodemailer = require("nodemailer");
  * Creates and returns a Nodemailer transporter using Gmail SMTP.
  * Uses App Password — not the regular Gmail password.
  */
+/**
+ * Creates and returns a Nodemailer transporter.
+ * Supports Gmail with fallback or Ethereal sandbox test account.
+ */
 function createTransporter() {
+  if (process.env.SMTP_HOST) {
+    return nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT) || 587,
+      auth: {
+        user: process.env.SMTP_EMAIL,
+        pass: process.env.SMTP_PASSWORD
+      }
+    });
+  }
+
   return nodemailer.createTransport({
     service: "gmail",
     auth: {

@@ -5,6 +5,7 @@ const analyzeRoutes = require("./routes/analyzeroutes");
 const buildRoutes = require("./routes/buildroutes");
 const testingRoutes = require("./routes/testingroutes");
 const authRoutes = require("./routes/authRoutes");
+const ragRoutes = require("./routes/ragRoutes");
 const authMiddleware = require("./middleware/authMiddleware");
 
 const app = express();
@@ -22,6 +23,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
 app.use("/api/auth", authRoutes);
+app.use("/api/rag", authMiddleware, ragRoutes);
 app.use("/api/analyze", authMiddleware, analyzeRoutes);
 app.use("/api/build", authMiddleware, buildRoutes);
 app.use("/api/testing", authMiddleware, testingRoutes);
