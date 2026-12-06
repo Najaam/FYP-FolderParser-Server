@@ -180,17 +180,72 @@ async function generateModuleFeatureFile(req, res) {
       apiFlows
     });
 
-    const data = await askDeepSeek(prompt, 0.2);
-    const featureFile = normalizeFeatureFile(data.response);
+    let streamedResponse = "";
+    let streamStarted = false;
 
-    if (!featureFile.trim()) {
-      return res.status(500).json({
-        success: false,
-        message: "Ollama did not return a valid feature file"
+    const startEventStream = () => {
+      res.status(200);
+      res.set({
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no"
       });
+      res.flushHeaders();
+      res.write(": feature-file-stream\n\n");
+      streamStarted = true;
+    };
+
+    const sendEvent = (event, data) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      streamedResponse = await askDeepSeekStream(prompt, 0.2, (content) => {
+        if (req.aborted || res.destroyed) return;
+        if (!streamStarted) startEventStream();
+        sendEvent("chunk", { content });
+      });
+    } catch (error) {
+      if (streamStarted && !res.destroyed) {
+        sendEvent("error", {
+          success: false,
+          status: "FEATURE_FILE_GENERATION_FAILED",
+          message: error.message || "Feature file generation failed"
+        });
+        return res.end();
+      }
+      throw error;
+    }
+
+    if (req.aborted || res.destroyed) return;
+
+    const featureFile = normalizeFeatureFile(streamedResponse);
+    if (!featureFile.trim()) {
+      if (streamStarted) {
+        sendEvent("error", {
+          success: false,
+          status: "FEATURE_FILE_GENERATION_FAILED",
+          message: "AI did not return a valid feature file"
+        });
+        return res.end();
+      }
+      return res.status(500).json({ success: false, message: "AI did not return a valid feature file" });
     }
 
     const featureFilePath = writeFeatureFile(featureFile);
+    if (streamStarted) {
+      sendEvent("complete", {
+        success: true,
+        status: "FEATURE_FILE_GENERATED",
+        message: `${moduleName} feature file created successfully`,
+        moduleName,
+        sandbox: true,
+        featureFile,
+        featureFilePath
+      });
+      return res.end();
+    }
 
     return res.status(200).json({
       success: true,
@@ -576,6 +631,77 @@ async function askDeepSeek(prompt, temperature = 0.15) {
   return {
     response: data?.choices?.[0]?.message?.content || ""
   };
+}
+
+async function askDeepSeekStream(prompt, temperature = 0.15, onChunk) {
+  if (!DEEPSEEK_API_KEY) {
+    throw new Error("DeepSeek API key is missing. Please add deepseek_model_api in your .env file.");
+  }
+
+  const response = await fetch(DEEPSEEK_API_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${DEEPSEEK_API_KEY}`
+    },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL,
+      messages: [
+        { role: "system", content: "You are a precise software testing assistant. Return only the exact format requested. Do not add markdown unless explicitly requested." },
+        { role: "user", content: prompt }
+      ],
+      temperature,
+      stream: true
+    })
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`DeepSeek is not responding properly. Status: ${response.status}. ${errorText}`);
+  }
+  if (!response.body) throw new Error("DeepSeek streaming response body is unavailable.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let fullResponse = "";
+  let streamError = null;
+
+  const processEvent = (eventText) => {
+    const data = eventText.split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (!data || data === "[DONE]") return;
+
+    let payload;
+    try { payload = JSON.parse(data); } catch { return; }
+    if (payload.error) {
+      streamError = new Error(payload.error.message || "DeepSeek stream failed.");
+      return;
+    }
+    const content = payload.choices?.[0]?.delta?.content || "";
+    if (content) {
+      fullResponse += content;
+      onChunk?.(content);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const events = buffer.split(/\r?\n\r?\n/);
+    buffer = events.pop() || "";
+    events.forEach(processEvent);
+    if (streamError) {
+      await reader.cancel().catch(() => {});
+      throw streamError;
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) processEvent(buffer);
+  if (streamError) throw streamError;
+  return fullResponse;
 }
 
 function normalizeGeneratedTestCases(testCases) {
