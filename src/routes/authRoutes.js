@@ -7,6 +7,7 @@ const {
   refresh,
   logout,
   profile,
+  saveWorkspaceName,
   changePassword,
   forgotPassword,
   resetPassword,
@@ -34,6 +35,7 @@ router.post("/reset-password", resetPassword);
 
 // Protected
 router.get("/profile", authMiddleware, profile);
+router.put("/workspace", authMiddleware, saveWorkspaceName);
 router.put("/change-password", authMiddleware, changePassword);
 
 // Sessions

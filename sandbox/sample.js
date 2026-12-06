@@ -776,6 +776,35 @@ function profile(req, res) {
   });
 }
 
+async function saveWorkspaceName(req, res) {
+  const workspaceName = typeof req.body?.workspaceName === "string"
+    ? req.body.workspaceName.trim()
+    : "";
+  if (workspaceName.length < 2 || workspaceName.length > 80) {
+    return res.status(400).json({
+      success: false,
+      message: "Workspace name must be between 2 and 80 characters"
+    });
+  }
+
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.user.id,
+      { $set: { workspaceName } },
+      { new: true, runValidators: true }
+    );
+    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+    return res.status(200).json({
+      success: true,
+      message: "Workspace created successfully",
+      user: toPublicUser(user)
+    });
+  } catch (error) {
+    console.error("Save workspace name error:", error.message);
+    return res.status(500).json({ success: false, message: "Could not create your workspace" });
+  }
+}
+
 async function changePassword(req, res) {
   try {
     const { currentPassword, newPassword } = req.body;
@@ -968,6 +997,10 @@ if (typeof resetPassword !== "undefined") {
 
 if (typeof profile !== "undefined") {
   module.exports.profile = profile;
+}
+
+if (typeof saveWorkspaceName !== "undefined") {
+  module.exports.saveWorkspaceName = saveWorkspaceName;
 }
 
 if (typeof changePassword !== "undefined") {

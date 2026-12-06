@@ -26,6 +26,7 @@ async function authMiddleware(req, res, next) {
     req.user = {
       id: user._id.toString(),
       name: user.name,
+      workspaceName: user.workspaceName || null,
       email: user.email,
       role: user.role
     };

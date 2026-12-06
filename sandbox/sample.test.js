@@ -6,7 +6,7 @@
 const sandboxModule = require("./sample");
 const sample = sandboxModule;
 
-const { sendOtp, verifyOtp, register, login, refresh, logout, forgotPassword, resetPassword, profile, changePassword, listSessions, revokeAllSessions, revokeSession } = sandboxModule;
+const { sendOtp, verifyOtp, register, login, refresh, logout, forgotPassword, resetPassword, profile, saveWorkspaceName, changePassword, listSessions, revokeAllSessions, revokeSession } = sandboxModule;
 
 const generateAccessToken = sandboxModule.generateAccessToken;
 const issueRefreshToken = sandboxModule.issueRefreshToken;
@@ -50,1271 +50,1539 @@ function createMockRequest(overrides = {}) {
 
 
 // Function: sendOtp
-test('should return 400 when email is missing', async () => {
-  jest.restoreAllMocks();
-  const req = { body: { name: 'Jane', password: 'password123' } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email is required' });
-})
+test('should create pending user and send OTP for a new registration', async () => {
+  jest.resetAllMocks();
+  validateAuthInput.mockReturnValueOnce(null);
+  User.findOne = jest.fn().mockResolvedValueOnce(null);
+  User.findOneAndUpdate = jest.fn().mockResolvedValueOnce({});
+  bcrypt.hash = jest.fn().mockResolvedValueOnce('hashed-password');
+  sendOtpEmail.mockResolvedValueOnce();
 
-test('should treat whitespace-only email as missing', async () => {
-  jest.restoreAllMocks();
-  const req = { body: { email: '   ' } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email is required' });
-})
+  const req = createMockRequest({
+    body: {
+      name: '  Jane Doe  ',
+      email: ' Test@Example.COM ',
+      password: 'Secret123!'
+    }
+  });
+  const res = createMockResponse();
 
-test('should return 400 with validation error for invalid registration details', async () => {
-  jest.restoreAllMocks();
-  jest.spyOn(User, 'findOne').mockResolvedValue(null);
-  jest.spyOn(User, 'findOneAndUpdate').mockResolvedValue({});
-  const req = { body: { name: 'Jane', email: 'jane@example.com', password: '' } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
   await sendOtp(req, res);
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, message: expect.any(String) }));
-})
 
-test('should return 409 when a verified account already exists', async () => {
-  jest.restoreAllMocks();
-  jest.spyOn(User, 'findOne').mockResolvedValue({ _id: 'verified-user' });
-  const req = { body: { name: 'Jane Doe', email: 'USER@Example.COM', password: 'password123' } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
-  expect(User.findOne).toHaveBeenCalledWith({ email: 'user@example.com', isVerified: true });
-  expect(res.status).toHaveBeenCalledWith(409);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email is already registered' });
-})
-
-test('should create or update a pending user and send OTP for a new registration', async () => {
-  jest.restoreAllMocks();
-  process.env.NODE_ENV = 'test';
-  jest.spyOn(console, 'warn').mockImplementation(() => {});
-  jest.spyOn(console, 'log').mockImplementation(() => {});
-  jest.spyOn(User, 'findOne').mockResolvedValue(null);
-  jest.spyOn(User, 'findOneAndUpdate').mockResolvedValue({});
-  const req = { body: { name: 'Jane Doe', email: 'USER@Example.COM', password: 'password123' } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, devOtp: expect.any(String) }));
+  expect(validateAuthInput).toHaveBeenCalledWith(
+    { name: '  Jane Doe  ', email: ' Test@Example.COM ', password: 'Secret123!' },
+    'register'
+  );
+  expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com', isVerified: true });
+  expect(bcrypt.hash).toHaveBeenCalledWith('Secret123!', 12);
   expect(User.findOneAndUpdate).toHaveBeenCalledWith(
-    { email: 'user@example.com', isVerified: false },
-    expect.objectContaining({ $set: expect.objectContaining({ name: 'Jane Doe', password: expect.any(String), otp: expect.any(String), otpExpiresAt: expect.any(Date), otpAttempts: 0 }) }),
+    { email: 'test@example.com', isVerified: false },
+    expect.objectContaining({
+      $set: expect.objectContaining({
+        name: 'Jane Doe',
+        password: 'hashed-password',
+        otp: expect.any(String),
+        otpExpiresAt: expect.any(Date),
+        otpAttempts: 0
+      })
+    }),
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
-})
-
-test('should return 400 when resend has no pending registration', async () => {
-  jest.restoreAllMocks();
-  const selectMock = jest.fn().mockResolvedValue(null);
-  jest.spyOn(User, 'findOne').mockReturnValue({ select: selectMock });
-  const req = { body: { email: 'USER@Example.COM', _resend: true } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
-  expect(User.findOne).toHaveBeenCalledWith({ email: 'user@example.com', isVerified: false });
-  expect(selectMock).toHaveBeenCalledWith('+pendingName +pendingHashedPassword +otp +otpExpiresAt +otpAttempts');
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'No pending registration found. Please register again.' });
-})
-
-test('should reuse pending values and reset OTP attempts when resending', async () => {
-  jest.restoreAllMocks();
-  process.env.NODE_ENV = 'test';
-  jest.spyOn(console, 'warn').mockImplementation(() => {});
-  jest.spyOn(console, 'log').mockImplementation(() => {});
-  const pendingUser = { pendingName: 'Pending Name', pendingHashedPassword: 'hashed-pending-password', otp: '111111', otpExpiresAt: new Date(), otpAttempts: 3 };
-  const selectMock = jest.fn().mockResolvedValue(pendingUser);
-  jest.spyOn(User, 'findOne').mockReturnValue({ select: selectMock });
-  jest.spyOn(User, 'findOneAndUpdate').mockResolvedValue({});
-  const req = { body: { email: 'USER@Example.COM', _resend: true } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
+  expect(sendOtpEmail).toHaveBeenCalledWith({
+    to: 'test@example.com',
+    name: 'Jane Doe',
+    otp: expect.any(String)
+  });
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, devOtp: expect.any(String) }));
-  expect(User.findOneAndUpdate).toHaveBeenCalledWith(
-    { email: 'user@example.com', isVerified: false },
-    expect.objectContaining({ $set: expect.objectContaining({ name: 'Pending Name', password: 'hashed-pending-password', otp: expect.any(String), otpExpiresAt: expect.any(Date), otpAttempts: 0 }) }),
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  );
-})
-
-test('should return 500 when an unexpected error occurs during sendOtp', async () => {
-  jest.restoreAllMocks();
-  jest.spyOn(console, 'error').mockImplementation(() => {});
-  jest.spyOn(User, 'findOne').mockImplementation(() => { throw new Error('database failure'); });
-  const req = { body: { email: 'user@example.com', _resend: true } };
-  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-  await sendOtp(req, res);
-  expect(res.status).toHaveBeenCalledWith(500);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Failed to send OTP. Please try again.' });
-})
-
-// Function: verifyOtp
-test('should reject verification when email or code is missing', async () => {
-  const req = createMockRequest();
-  req.body = {};
-  const res = createMockResponse();
-
-  await verifyOtp(req, res);
-
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'Email and OTP code are required'
-  });
-});
-
-test('should reject verification when no unverified user or OTP exists', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '123456' };
-  const res = createMockResponse();
-  const select = jest.fn().mockResolvedValue(null);
-  jest.spyOn(User, 'findOne').mockReturnValue({ select });
-
-  await verifyOtp(req, res);
-
-  expect(User.findOne).toHaveBeenCalledWith({
-    email: 'user@example.com',
-    isVerified: false
-  });
-  expect(select).toHaveBeenCalledWith('+otp +otpExpiresAt +otpAttempts +password');
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'OTP expired or not found. Please request a new one.'
-  });
-});
-
-test('should reject verification when the OTP has expired', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '123456' };
-  const res = createMockResponse();
-  const user = {
-    otp: '123456',
-    otpExpiresAt: new Date(Date.now() - 1000),
-    otpAttempts: 0,
-    clearOtp: jest.fn(),
-    save: jest.fn().mockResolvedValue({})
-  };
-  jest.spyOn(User, 'findOne').mockReturnValue({
-    select: jest.fn().mockResolvedValue(user)
-  });
-
-  await verifyOtp(req, res);
-
-  expect(user.clearOtp).toHaveBeenCalled();
-  expect(user.save).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'OTP has expired. Please request a new one.'
-  });
-});
-
-test('should reject verification when OTP attempts are five or more', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '123456' };
-  const res = createMockResponse();
-  const user = {
-    otp: '123456',
-    otpExpiresAt: new Date(Date.now() + 60000),
-    otpAttempts: 5,
-    clearOtp: jest.fn(),
-    save: jest.fn().mockResolvedValue({})
-  };
-  jest.spyOn(User, 'findOne').mockReturnValue({
-    select: jest.fn().mockResolvedValue(user)
-  });
-
-  await verifyOtp(req, res);
-
-  expect(user.clearOtp).toHaveBeenCalled();
-  expect(user.save).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'Too many incorrect attempts. Please request a new OTP.'
-  });
-});
-
-test('should increment attempts and report plural remaining attempts for an incorrect OTP', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '654321' };
-  const res = createMockResponse();
-  const user = {
-    otp: '123456',
-    otpExpiresAt: new Date(Date.now() + 60000),
-    otpAttempts: 0,
-    clearOtp: jest.fn(),
-    save: jest.fn().mockResolvedValue({})
-  };
-  jest.spyOn(User, 'findOne').mockReturnValue({
-    select: jest.fn().mockResolvedValue(user)
-  });
-
-  await verifyOtp(req, res);
-
-  expect(user.otpAttempts).toBe(1);
-  expect(user.save).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'Incorrect OTP. 4 attempts remaining.'
-  });
-});
-
-test('should increment attempts and report singular remaining attempt for an incorrect OTP', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '654321' };
-  const res = createMockResponse();
-  const user = {
-    otp: '123456',
-    otpExpiresAt: new Date(Date.now() + 60000),
-    otpAttempts: 3,
-    clearOtp: jest.fn(),
-    save: jest.fn().mockResolvedValue({})
-  };
-  jest.spyOn(User, 'findOne').mockReturnValue({
-    select: jest.fn().mockResolvedValue(user)
-  });
-
-  await verifyOtp(req, res);
-
-  expect(user.otpAttempts).toBe(4);
-  expect(user.save).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'Incorrect OTP. 1 attempt remaining.'
-  });
-});
-
-test('should verify a correct OTP successfully', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '123456' };
-  const res = createMockResponse();
-  const user = {
-    otp: '123456',
-    otpExpiresAt: new Date(Date.now() + 60000),
-    otpAttempts: 0,
-    isVerified: false,
-    clearOtp: jest.fn(),
-    save: jest.fn().mockResolvedValue({})
-  };
-  jest.spyOn(User, 'findOne').mockReturnValue({
-    select: jest.fn().mockResolvedValue(user)
-  });
-
-  await verifyOtp(req, res);
-
-  expect(user.isVerified).toBe(true);
-  expect(user.clearOtp).toHaveBeenCalled();
-  expect(user.save).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(201);
-  expect(res.json).toHaveBeenCalledWith({
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
     success: true,
-    message: 'Email verified successfully. You can now login.'
+    message: 'OTP sent successfully. Please check your email.'
+  }));
+});
+
+test('should reject send OTP when email is missing or blank', async () => {
+  jest.resetAllMocks();
+
+  const req = createMockRequest({ body: { email: '   ' } });
+  const res = createMockResponse();
+
+  await sendOtp(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'Email is required'
   });
 });
 
-test('should return 500 when OTP verification fails unexpectedly', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: '123456' };
+test('should reject send OTP when new registration validation fails', async () => {
+  jest.resetAllMocks();
+  validateAuthInput.mockReturnValueOnce('Password must be at least 8 characters');
+
+  const req = createMockRequest({
+    body: { name: 'A', email: 'user@example.com', password: '123' }
+  });
   const res = createMockResponse();
-  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  jest.spyOn(User, 'findOne').mockImplementation(() => {
-    throw new Error('db failure');
+
+  await sendOtp(req, res);
+
+  expect(validateAuthInput).toHaveBeenCalledWith(
+    { name: 'A', email: 'user@example.com', password: '123' },
+    'register'
+  );
+  expect(User.findOne).not.toHaveBeenCalled();
+  expect(User.findOneAndUpdate).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'Password must be at least 8 characters'
+  });
+});
+
+test('should reject send OTP when email is already registered and verified', async () => {
+  jest.resetAllMocks();
+  validateAuthInput.mockReturnValueOnce(null);
+  User.findOne = jest.fn().mockResolvedValueOnce({
+    _id: 'verified-user',
+    email: 'taken@example.com',
+    isVerified: true
   });
 
-  await verifyOtp(req, res);
+  const req = createMockRequest({
+    body: { name: 'New User', email: 'taken@example.com', password: 'Secret123!' }
+  });
+  const res = createMockResponse();
+
+  await sendOtp(req, res);
+
+  expect(User.findOne).toHaveBeenCalledWith({ email: 'taken@example.com', isVerified: true });
+  expect(User.findOneAndUpdate).not.toHaveBeenCalled();
+  expect(sendOtpEmail).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'Email is already registered'
+  });
+});
+
+test('should reuse pending registration data and reset OTP attempts on resend', async () => {
+  jest.resetAllMocks();
+  const pendingUser = {
+    pendingName: 'Pending User',
+    pendingHashedPassword: 'pending-hashed-password'
+  };
+  const selectMock = jest.fn().mockResolvedValueOnce(pendingUser);
+  User.findOne = jest.fn().mockReturnValueOnce({ select: selectMock });
+  User.findOneAndUpdate = jest.fn().mockResolvedValueOnce({});
+  sendOtpEmail.mockResolvedValueOnce();
+
+  const req = createMockRequest({
+    body: { email: ' Pending@Example.COM ', _resend: true }
+  });
+  const res = createMockResponse();
+
+  await sendOtp(req, res);
+
+  expect(validateAuthInput).not.toHaveBeenCalled();
+  expect(User.findOne).toHaveBeenCalledWith({ email: 'pending@example.com', isVerified: false });
+  expect(selectMock).toHaveBeenCalledWith('+pendingName +pendingHashedPassword +otp +otpExpiresAt +otpAttempts');
+  expect(User.findOneAndUpdate).toHaveBeenCalledWith(
+    { email: 'pending@example.com', isVerified: false },
+    expect.objectContaining({
+      $set: expect.objectContaining({
+        name: 'Pending User',
+        password: 'pending-hashed-password',
+        otp: expect.any(String),
+        otpExpiresAt: expect.any(Date),
+        otpAttempts: 0
+      })
+    }),
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  expect(sendOtpEmail).toHaveBeenCalledWith({
+    to: 'pending@example.com',
+    name: 'Pending User',
+    otp: expect.any(String)
+  });
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+    success: true,
+    message: 'OTP sent successfully. Please check your email.'
+  }));
+});
+
+test('should reject resend OTP when no pending registration exists', async () => {
+  jest.resetAllMocks();
+  const selectMock = jest.fn().mockResolvedValueOnce(null);
+  User.findOne = jest.fn().mockReturnValueOnce({ select: selectMock });
+
+  const req = createMockRequest({
+    body: { email: 'missing@example.com', _resend: true }
+  });
+  const res = createMockResponse();
+
+  await sendOtp(req, res);
+
+  expect(User.findOne).toHaveBeenCalledWith({ email: 'missing@example.com', isVerified: false });
+  expect(selectMock).toHaveBeenCalledWith('+pendingName +pendingHashedPassword +otp +otpExpiresAt +otpAttempts');
+  expect(User.findOneAndUpdate).not.toHaveBeenCalled();
+  expect(sendOtpEmail).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'No pending registration found. Please register again.'
+  });
+});
+
+test('should return success with dev fallback message when OTP email delivery fails', async () => {
+  jest.resetAllMocks();
+  validateAuthInput.mockReturnValueOnce(null);
+  User.findOne = jest.fn().mockResolvedValueOnce(null);
+  User.findOneAndUpdate = jest.fn().mockResolvedValueOnce({});
+  bcrypt.hash = jest.fn().mockResolvedValueOnce('hashed-password');
+  sendOtpEmail.mockRejectedValueOnce(new Error('SMTP unavailable'));
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+  const req = createMockRequest({
+    body: { name: 'Mail Fail', email: 'mailfail@example.com', password: 'Secret123!' }
+  });
+  const res = createMockResponse();
+
+  await sendOtp(req, res);
+
+  expect(sendOtpEmail).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+    success: true,
+    message: expect.stringContaining('Email delivery failed (check terminal for OTP:')
+  }));
+  warnSpy.mockRestore();
+  logSpy.mockRestore();
+});
+
+test('should return 500 when an unexpected error occurs while sending OTP', async () => {
+  jest.resetAllMocks();
+  validateAuthInput.mockReturnValueOnce(null);
+  User.findOne = jest.fn().mockRejectedValueOnce(new Error('database unavailable'));
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  const req = createMockRequest({
+    body: { name: 'Error User', email: 'error@example.com', password: 'Secret123!' }
+  });
+  const res = createMockResponse();
+
+  await sendOtp(req, res);
 
   expect(res.status).toHaveBeenCalledWith(500);
   expect(res.json).toHaveBeenCalledWith({
     success: false,
-    message: 'Internal server error during OTP verification'
+    message: 'Failed to send OTP. Please try again.'
   });
   errorSpy.mockRestore();
 });
 
-test('should normalize email before looking up the pending user', async () => {
-  const req = createMockRequest();
-  req.body = { email: '  TEST@Example.COM  ', code: '123456' };
+// Function: verifyOtp
+test('should reject verify OTP when email or code is missing', async () => { const req = { body: {} }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email and OTP code are required' }); })
+
+test('should reject verify OTP when no pending user or OTP exists', async () => { User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(null) }); const req = { body: { email: 'user@example.com', code: '123456' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP expired or not found. Please request a new one.' }); })
+
+test('should reject verify OTP when the user exists but OTP is missing', async () => { const mockUser = { otp: null, otpExpiresAt: new Date(Date.now() + 60000), otpAttempts: 0, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: 'user@example.com', code: '123456' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP expired or not found. Please request a new one.' }); })
+
+test('should reject verify OTP when the OTP has expired', async () => { const mockUser = { otp: '123456', otpExpiresAt: new Date(Date.now() - 1000), otpAttempts: 0, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: 'user@example.com', code: '123456' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(mockUser.clearOtp).toHaveBeenCalled(); expect(mockUser.save).toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP has expired. Please request a new one.' }); })
+
+test('should reject verify OTP when maximum attempts are reached', async () => { const mockUser = { otp: '123456', otpExpiresAt: new Date(Date.now() + 60000), otpAttempts: 5, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: 'user@example.com', code: '123456' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(mockUser.clearOtp).toHaveBeenCalled(); expect(mockUser.save).toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Too many incorrect attempts. Please request a new OTP.' }); })
+
+test('should increment attempts and report singular remaining attempts for incorrect OTP', async () => { const mockUser = { otp: '123456', otpExpiresAt: new Date(Date.now() + 60000), otpAttempts: 3, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: 'user@example.com', code: '654321' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(mockUser.otpAttempts).toBe(4); expect(mockUser.save).toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Incorrect OTP. 1 attempt remaining.' }); })
+
+test('should increment attempts and report plural remaining attempts for incorrect OTP', async () => { const mockUser = { otp: '123456', otpExpiresAt: new Date(Date.now() + 60000), otpAttempts: 1, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: 'user@example.com', code: '654321' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(mockUser.otpAttempts).toBe(2); expect(mockUser.save).toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Incorrect OTP. 3 attempts remaining.' }); })
+
+test('should verify OTP successfully', async () => { const mockUser = { otp: '123456', otpExpiresAt: new Date(Date.now() + 60000), otpAttempts: 0, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: 'user@example.com', code: '123456' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(mockUser.isVerified).toBe(true); expect(mockUser.clearOtp).toHaveBeenCalled(); expect(mockUser.save).toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(201); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Email verified successfully. You can now login.' }); })
+
+test('should normalize email and trim submitted OTP code on successful verification', async () => { const mockUser = { otp: '123456', otpExpiresAt: new Date(Date.now() + 60000), otpAttempts: 0, isVerified: false, clearOtp: jest.fn(), save: jest.fn().mockResolvedValue(true) }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); const req = { body: { email: '  USER@Example.COM  ', code: ' 123456 ' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(User.findOne).toHaveBeenCalledWith({ email: 'user@example.com', isVerified: false }); expect(mockUser.isVerified).toBe(true); expect(res.status).toHaveBeenCalledWith(201); })
+
+test('should return internal server error during OTP verification', async () => { const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); User.findOne = jest.fn(() => { throw new Error('database down'); }); const req = { body: { email: 'user@example.com', code: '123456' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }; await verifyOtp(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during OTP verification' }); errorSpy.mockRestore(); })
+
+// Function: register
+test('should reject registration when input validation fails', async () => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const req = createMockRequest({ body: { name: '', email: 'bad-email', password: '123' } });
   const res = createMockResponse();
-  const select = jest.fn().mockResolvedValue(null);
-  jest.spyOn(User, 'findOne').mockReturnValue({ select });
-
-  await verifyOtp(req, res);
-
-  expect(User.findOne).toHaveBeenCalledWith({
-    email: 'test@example.com',
-    isVerified: false
-  });
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue('Invalid email or password');
+  const findSpy = jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  const createSpy = jest.spyOn(User, 'create').mockResolvedValue({});
+  await register(req, res);
   expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({
-    success: false,
-    message: 'OTP expired or not found. Please request a new one.'
-  });
-});
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' });
+  expect(findSpy).not.toHaveBeenCalled();
+  expect(createSpy).not.toHaveBeenCalled();
+})
 
-test('should trim the submitted OTP code before comparing', async () => {
-  const req = createMockRequest();
-  req.body = { email: 'user@example.com', code: ' 123456 ' };
+test('should reject registration when email is already registered', async () => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const req = createMockRequest({ body: { name: 'Test User', email: 'test@example.com', password: 'password123' } });
   const res = createMockResponse();
-  const user = {
-    otp: '123456',
-    otpExpiresAt: new Date(Date.now() + 60000),
-    otpAttempts: 0,
-    isVerified: false,
-    clearOtp: jest.fn(),
-    save: jest.fn().mockResolvedValue({})
-  };
-  jest.spyOn(User, 'findOne').mockReturnValue({
-    select: jest.fn().mockResolvedValue(user)
-  });
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(User, 'findOne').mockResolvedValue({ _id: 'existing-id', email: 'test@example.com' });
+  const createSpy = jest.spyOn(User, 'create').mockResolvedValue({});
+  const issueSpy = jest.spyOn(authUtils, 'issueRefreshToken').mockResolvedValue();
+  await register(req, res);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email is already registered' });
+  expect(createSpy).not.toHaveBeenCalled();
+  expect(issueSpy).not.toHaveBeenCalled();
+})
 
-  await verifyOtp(req, res);
-
-  expect(user.isVerified).toBe(true);
-  expect(user.clearOtp).toHaveBeenCalled();
-  expect(user.save).toHaveBeenCalled();
+test('should register a new user successfully', async () => {
+  jest.clearAllMocks();
+  const req = createMockRequest({ body: { name: '  John Doe  ', email: '  John@Example.com  ', password: 'password123' } });
+  const res = createMockResponse();
+  const mockUser = { _id: 'user-id', name: 'John Doe', email: 'john@example.com', password: 'hashedPassword' };
+  const publicUser = { id: 'user-id', name: 'John Doe', email: 'john@example.com' };
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(authUtils, 'generateAccessToken').mockReturnValue('mock-access-token');
+  jest.spyOn(authUtils, 'issueRefreshToken').mockResolvedValue();
+  jest.spyOn(authUtils, 'toPublicUser').mockReturnValue(publicUser);
+  jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedPassword');
+  jest.spyOn(User, 'create').mockResolvedValue(mockUser);
+  await register(req, res);
   expect(res.status).toHaveBeenCalledWith(201);
   expect(res.json).toHaveBeenCalledWith({
     success: true,
-    message: 'Email verified successfully. You can now login.'
-  });
-});
-
-// Function: register
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue('Name is required'); const req = createMockRequest(); req.body = { name: '', email: 'invalid-email', password: '123' }; const res = createMockResponse(); await register(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, message: expect.any(String) }));
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue({ _id: 'existing-user' }); const req = createMockRequest(); req.body = { name: 'Alice', email: 'ALICE@Example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(User.findOne).toHaveBeenCalledWith('alice@example.com'); expect(res.status).toHaveBeenCalledWith(409); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email is already registered' });
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue({ _id: 'existing-user' }); const createSpy = jest.spyOn(User, 'create'); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(createSpy).not.toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(409);
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue(null); jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-password'); const createdUser = { _id: 'new-id', name: 'Alice', email: 'alice@example.com', password: 'hashed-password' }; jest.spyOn(User, 'create').mockResolvedValue(createdUser); if (jest.isMockFunction(generateAccessToken)) generateAccessToken.mockReturnValue('access-token'); if (jest.isMockFunction(issueRefreshToken)) issueRefreshToken.mockResolvedValue(undefined); if (jest.isMockFunction(toPublicUser)) toPublicUser.mockReturnValue({ id: 'new-id', name: 'Alice', email: 'alice@example.com' }); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(res.status).toHaveBeenCalledWith(201); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: 'Registration successful', accessToken: expect.any(String), user: expect.any(Object) }));
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue(null); jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-password'); const createSpy = jest.spyOn(User, 'create').mockResolvedValue({ _id: 'new-id', name: 'Alice', email: 'alice@example.com', password: 'hashed-password' }); if (jest.isMockFunction(generateAccessToken)) generateAccessToken.mockReturnValue('access-token'); if (jest.isMockFunction(issueRefreshToken)) issueRefreshToken.mockResolvedValue(undefined); if (jest.isMockFunction(toPublicUser)) toPublicUser.mockReturnValue({ id: 'new-id', name: 'Alice', email: 'alice@example.com' }); const req = createMockRequest(); req.body = { name: ' Alice ', email: 'ALICE@Example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(createSpy).toHaveBeenCalledWith({ name: 'Alice', email: 'alice@example.com', password: 'hashed-password' });
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue(null); const hashSpy = jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-password'); jest.spyOn(User, 'create').mockResolvedValue({ _id: 'new-id', name: 'Alice', email: 'alice@example.com', password: 'hashed-password' }); if (jest.isMockFunction(generateAccessToken)) generateAccessToken.mockReturnValue('access-token'); if (jest.isMockFunction(issueRefreshToken)) issueRefreshToken.mockResolvedValue(undefined); if (jest.isMockFunction(toPublicUser)) toPublicUser.mockReturnValue({ id: 'new-id', name: 'Alice', email: 'alice@example.com' }); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(hashSpy).toHaveBeenCalledWith('Password123!', 12);
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue(null); jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-password'); const createdUser = { _id: 'new-id', name: 'Alice', email: 'alice@example.com', password: 'hashed-password' }; jest.spyOn(User, 'create').mockResolvedValue(createdUser); if (jest.isMockFunction(generateAccessToken)) generateAccessToken.mockReturnValue('access-token'); if (jest.isMockFunction(issueRefreshToken)) issueRefreshToken.mockResolvedValue(undefined); if (jest.isMockFunction(toPublicUser)) toPublicUser.mockReturnValue({ id: 'new-id', name: 'Alice', email: 'alice@example.com' }); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); if (jest.isMockFunction(generateAccessToken)) expect(generateAccessToken).toHaveBeenCalledWith(createdUser); if (jest.isMockFunction(issueRefreshToken)) expect(issueRefreshToken).toHaveBeenCalledWith(res, createdUser, req);
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(User, 'findOne').mockResolvedValue(null); jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-password'); const createdUser = { _id: 'new-id', name: 'Alice', email: 'alice@example.com', password: 'hashed-password' }; jest.spyOn(User, 'create').mockResolvedValue(createdUser); const publicUser = { id: 'new-id', name: 'Alice', email: 'alice@example.com' }; if (jest.isMockFunction(generateAccessToken)) generateAccessToken.mockReturnValue('access-token'); if (jest.isMockFunction(issueRefreshToken)) issueRefreshToken.mockResolvedValue(undefined); if (jest.isMockFunction(toPublicUser)) toPublicUser.mockReturnValue(publicUser); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ user: expect.any(Object) })); if (jest.isMockFunction(toPublicUser)) expect(toPublicUser).toHaveBeenCalledWith(createdUser);
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(console, 'error').mockImplementation(() => {}); jest.spyOn(User, 'findOne').mockRejectedValue(new Error('db down')); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during registration', detail: 'db down' });
-
-jest.restoreAllMocks(); if (jest.isMockFunction(validateAuthInput)) validateAuthInput.mockReturnValue(null); jest.spyOn(console, 'error').mockImplementation(() => {}); jest.spyOn(User, 'findOne').mockResolvedValue(null); jest.spyOn(bcrypt, 'hash').mockRejectedValue(new Error('hash failed')); const req = createMockRequest(); req.body = { name: 'Alice', email: 'alice@example.com', password: 'Password123!' }; const res = createMockResponse(); await register(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during registration', detail: 'hash failed' });
-
-// Function: login
-test('should return 400 when validation fails', async () => {
-  const req = createMockRequest({ body: { email: 'invalid', password: 'short' } });
-  const res = createMockResponse();
-  validateAuthInput.mockReturnValue('Invalid email or password format');
-  await login(req, res);
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password format' });
-});
-
-test('should return 401 when user not found', async () => {
-  const req = createMockRequest({ body: { email: 'unknown@example.com', password: 'password123' } });
-  const res = createMockResponse();
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(null) });
-  await login(req, res);
-  expect(res.status).toHaveBeenCalledWith(401);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' });
-});
-
-test('should return 401 when password does not match', async () => {
-  const req = createMockRequest({ body: { email: 'user@example.com', password: 'wrongpassword' } });
-  const res = createMockResponse();
-  const mockUser = { _id: '123', email: 'user@example.com', password: 'hashed', isVerified: true };
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) });
-  bcrypt.compare.mockResolvedValue(false);
-  await login(req, res);
-  expect(res.status).toHaveBeenCalledWith(401);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' });
-});
-
-test('should return 401 when account is not verified', async () => {
-  const req = createMockRequest({ body: { email: 'unverified@example.com', password: 'password123' } });
-  const res = createMockResponse();
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(null) });
-  await login(req, res);
-  expect(res.status).toHaveBeenCalledWith(401);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' });
-});
-
-test('should return 200 and tokens on successful login', async () => {
-  const req = createMockRequest({ body: { email: 'user@example.com', password: 'correctpassword' } });
-  const res = createMockResponse();
-  const mockUser = { _id: '123', email: 'user@example.com', password: 'hashed', isVerified: true, name: 'User' };
-  const publicUser = { id: '123', email: 'user@example.com', name: 'User' };
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) });
-  bcrypt.compare.mockResolvedValue(true);
-  generateAccessToken.mockReturnValue('mockAccessToken');
-  issueRefreshToken.mockResolvedValue(undefined);
-  toPublicUser.mockReturnValue(publicUser);
-  await login(req, res);
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({
-    success: true,
-    message: 'Login successful',
-    accessToken: 'mockAccessToken',
+    message: 'Registration successful',
+    accessToken: 'mock-access-token',
     user: publicUser
   });
-  expect(issueRefreshToken).toHaveBeenCalledWith(res, mockUser, req, null, false);
-});
+  expect(User.findOne).toHaveBeenCalledWith('john@example.com');
+  expect(bcrypt.hash).toHaveBeenCalledWith('password123', 12);
+  expect(User.create).toHaveBeenCalledWith({
+    name: 'John Doe',
+    email: 'john@example.com',
+    password: 'hashedPassword'
+  });
+  expect(authUtils.generateAccessToken).toHaveBeenCalledWith(mockUser);
+  expect(authUtils.issueRefreshToken).toHaveBeenCalledWith(res, mockUser, req);
+  expect(authUtils.toPublicUser).toHaveBeenCalledWith(mockUser);
+})
 
-test('should pass rememberMe true to issueRefreshToken when rememberMe is true', async () => {
-  const req = createMockRequest({ body: { email: 'user@example.com', password: 'correctpassword', rememberMe: true } });
+test('should return 500 when an unexpected error occurs during registration', async () => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const req = createMockRequest({ body: { name: 'Test User', email: 'test@example.com', password: 'password123' } });
   const res = createMockResponse();
-  const mockUser = { _id: '123', email: 'user@example.com', password: 'hashed', isVerified: true, name: 'User' };
-  const publicUser = { id: '123', email: 'user@example.com', name: 'User' };
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) });
-  bcrypt.compare.mockResolvedValue(true);
-  generateAccessToken.mockReturnValue('mockAccessToken');
-  issueRefreshToken.mockResolvedValue(undefined);
-  toPublicUser.mockReturnValue(publicUser);
-  await login(req, res);
-  expect(issueRefreshToken).toHaveBeenCalledWith(res, mockUser, req, null, true);
-});
-
-test('should return 500 when an unexpected error occurs', async () => {
-  const req = createMockRequest({ body: { email: 'user@example.com', password: 'password' } });
-  const res = createMockResponse();
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockImplementation(() => { throw new Error('Database error'); });
-  await login(req, res);
+  const error = new Error('bcrypt failed');
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  jest.spyOn(bcrypt, 'hash').mockRejectedValue(error);
+  await register(req, res);
   expect(res.status).toHaveBeenCalledWith(500);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during login' });
-});
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'Internal server error during registration',
+    detail: 'bcrypt failed'
+  });
+})
 
-test('should normalize email to lowercase and trim before querying', async () => {
-  const req = createMockRequest({ body: { email: '  User@Example.com  ', password: 'password123' } });
+test('should normalize email before checking for existing user', async () => {
+  jest.clearAllMocks();
+  const req = createMockRequest({ body: { name: 'Test User', email: '  TEST@EXAMPLE.COM  ', password: 'password123' } });
   const res = createMockResponse();
-  const mockUser = { _id: '123', email: 'user@example.com', password: 'hashed', isVerified: true };
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) });
-  bcrypt.compare.mockResolvedValue(true);
-  generateAccessToken.mockReturnValue('mockAccessToken');
-  issueRefreshToken.mockResolvedValue(undefined);
-  toPublicUser.mockReturnValue({ id: '123', email: 'user@example.com', name: 'User' });
-  await login(req, res);
-  expect(User.findOne).toHaveBeenCalledWith(expect.objectContaining({
-    email: 'user@example.com',
-    $or: [{ isVerified: true }, { isVerified: { $exists: false } }]
-  }));
-});
+  const mockUser = { _id: 'user-id', name: 'Test User', email: 'test@example.com', password: 'hashedPassword' };
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(authUtils, 'generateAccessToken').mockReturnValue('token');
+  jest.spyOn(authUtils, 'issueRefreshToken').mockResolvedValue();
+  jest.spyOn(authUtils, 'toPublicUser').mockReturnValue({ id: 'user-id' });
+  jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedPassword');
+  jest.spyOn(User, 'create').mockResolvedValue(mockUser);
+  await register(req, res);
+  expect(User.findOne).toHaveBeenCalledWith('test@example.com');
+})
 
-test('should default rememberMe to false when not provided', async () => {
-  const req = createMockRequest({ body: { email: 'user@example.com', password: 'password123' } });
+test('should trim name before creating user', async () => {
+  jest.clearAllMocks();
+  const req = createMockRequest({ body: { name: '  Jane Doe  ', email: 'jane@example.com', password: 'password123' } });
   const res = createMockResponse();
-  const mockUser = { _id: '123', email: 'user@example.com', password: 'hashed', isVerified: true };
-  validateAuthInput.mockReturnValue(null);
-  User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) });
-  bcrypt.compare.mockResolvedValue(true);
-  generateAccessToken.mockReturnValue('mockAccessToken');
-  issueRefreshToken.mockResolvedValue(undefined);
-  toPublicUser.mockReturnValue({ id: '123', email: 'user@example.com', name: 'User' });
-  await login(req, res);
-  expect(issueRefreshToken).toHaveBeenCalledWith(res, mockUser, req, null, false);
-});
+  const mockUser = { _id: 'user-id', name: 'Jane Doe', email: 'jane@example.com', password: 'hashedPassword' };
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(authUtils, 'generateAccessToken').mockReturnValue('token');
+  jest.spyOn(authUtils, 'issueRefreshToken').mockResolvedValue();
+  jest.spyOn(authUtils, 'toPublicUser').mockReturnValue({ id: 'user-id' });
+  jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedPassword');
+  jest.spyOn(User, 'create').mockResolvedValue(mockUser);
+  await register(req, res);
+  expect(User.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Jane Doe' }));
+})
+
+test('should hash password with bcrypt using 12 rounds', async () => {
+  jest.clearAllMocks();
+  const req = createMockRequest({ body: { name: 'Test User', email: 'test@example.com', password: 'secret123' } });
+  const res = createMockResponse();
+  const mockUser = { _id: 'user-id', name: 'Test User', email: 'test@example.com', password: 'hashedPassword' };
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(authUtils, 'generateAccessToken').mockReturnValue('token');
+  jest.spyOn(authUtils, 'issueRefreshToken').mockResolvedValue();
+  jest.spyOn(authUtils, 'toPublicUser').mockReturnValue({ id: 'user-id' });
+  jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedPassword');
+  jest.spyOn(User, 'create').mockResolvedValue(mockUser);
+  await register(req, res);
+  expect(bcrypt.hash).toHaveBeenCalledWith('secret123', 12);
+})
+
+test('should not perform user lookup or creation when validation fails', async () => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const req = createMockRequest({ body: { name: '', email: 'invalid', password: '123' } });
+  const res = createMockResponse();
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue('Validation failed');
+  const findSpy = jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  const createSpy = jest.spyOn(User, 'create').mockResolvedValue({});
+  await register(req, res);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(findSpy).not.toHaveBeenCalled();
+  expect(createSpy).not.toHaveBeenCalled();
+})
+
+test('should not create user or issue tokens when email already exists', async () => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const req = createMockRequest({ body: { name: 'Test User', email: 'test@example.com', password: 'password123' } });
+  const res = createMockResponse();
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(User, 'findOne').mockResolvedValue({ _id: 'existing-id', email: 'test@example.com' });
+  const createSpy = jest.spyOn(User, 'create').mockResolvedValue({});
+  const issueSpy = jest.spyOn(authUtils, 'issueRefreshToken').mockResolvedValue();
+  await register(req, res);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(createSpy).not.toHaveBeenCalled();
+  expect(issueSpy).not.toHaveBeenCalled();
+})
+
+test('should return 500 when User.create throws an error', async () => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const req = createMockRequest({ body: { name: 'Test User', email: 'test@example.com', password: 'password123' } });
+  const res = createMockResponse();
+  const error = new Error('Database error');
+  jest.spyOn(authUtils, 'validateAuthInput').mockReturnValue(null);
+  jest.spyOn(User, 'findOne').mockResolvedValue(null);
+  jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedPassword');
+  jest.spyOn(User, 'create').mockRejectedValue(error);
+  await register(req, res);
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'Internal server error during registration',
+    detail: 'Database error'
+  });
+})
+
+// Function: login
+test('should reject login when input validation fails', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: {} }); const mockRes = createMockResponse(); validateAuthInput.mockReturnValue('Email and password are required'); await login(mockReq, mockRes); expect(mockRes.status).toHaveBeenCalledWith(400); expect(mockRes.json).toHaveBeenCalledWith({ success: false, message: 'Email and password are required' }); });
+
+test('should reject login when no matching user exists', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'password123' } }); const mockRes = createMockResponse(); validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(null) }); await login(mockReq, mockRes); expect(mockRes.status).toHaveBeenCalledWith(401); expect(mockRes.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' }); });
+
+test('should reject login when password is incorrect', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'wrongpassword' } }); const mockRes = createMockResponse(); const mockUser = { _id: 'user-id', email: 'test@example.com', password: 'hashedPassword', isVerified: true }; validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); bcrypt.compare.mockResolvedValue(false); await login(mockReq, mockRes); expect(mockRes.status).toHaveBeenCalledWith(401); expect(mockRes.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' }); });
+
+test('should reject login for an unverified account', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'password123' } }); const mockRes = createMockResponse(); validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(null) }); await login(mockReq, mockRes); expect(mockRes.status).toHaveBeenCalledWith(401); expect(mockRes.json).toHaveBeenCalledWith({ success: false, message: 'Invalid email or password' }); });
+
+test('should login successfully for a verified user', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'Test@Example.com ', password: 'password123' } }); const mockRes = createMockResponse(); const mockUser = { _id: 'user-id', email: 'test@example.com', password: 'hashedPassword', isVerified: true }; validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); bcrypt.compare.mockResolvedValue(true); generateAccessToken.mockReturnValue('mock-access-token'); issueRefreshToken.mockResolvedValue(); toPublicUser.mockReturnValue({ id: 'user-id', email: 'test@example.com' }); await login(mockReq, mockRes); expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com', $or: [{ isVerified: true }, { isVerified: { $exists: false } }] }); expect(bcrypt.compare).toHaveBeenCalledWith('password123', 'hashedPassword'); expect(generateAccessToken).toHaveBeenCalledWith(mockUser); expect(issueRefreshToken).toHaveBeenCalledWith(mockRes, mockUser, mockReq, null, false); expect(mockRes.status).toHaveBeenCalledWith(200); expect(mockRes.json).toHaveBeenCalledWith({ success: true, message: 'Login successful', accessToken: 'mock-access-token', user: { id: 'user-id', email: 'test@example.com' } }); });
+
+test('should login successfully with rememberMe true', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'password123', rememberMe: true } }); const mockRes = createMockResponse(); const mockUser = { _id: 'user-id', email: 'test@example.com', password: 'hashedPassword', isVerified: true }; validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); bcrypt.compare.mockResolvedValue(true); generateAccessToken.mockReturnValue('mock-access-token'); issueRefreshToken.mockResolvedValue(); toPublicUser.mockReturnValue({ id: 'user-id', email: 'test@example.com' }); await login(mockReq, mockRes); expect(issueRefreshToken).toHaveBeenCalledWith(mockRes, mockUser, mockReq, null, true); expect(mockRes.status).toHaveBeenCalledWith(200); });
+
+test('should login successfully for a legacy user without isVerified field', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'password123' } }); const mockRes = createMockResponse(); const mockUser = { _id: 'user-id', email: 'test@example.com', password: 'hashedPassword' }; validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); bcrypt.compare.mockResolvedValue(true); generateAccessToken.mockReturnValue('mock-access-token'); issueRefreshToken.mockResolvedValue(); toPublicUser.mockReturnValue({ id: 'user-id', email: 'test@example.com' }); await login(mockReq, mockRes); expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com', $or: [{ isVerified: true }, { isVerified: { $exists: false } }] }); expect(mockRes.status).toHaveBeenCalledWith(200); expect(mockRes.json).toHaveBeenCalledWith({ success: true, message: 'Login successful', accessToken: 'mock-access-token', user: { id: 'user-id', email: 'test@example.com' } }); });
+
+test('should return 500 when an unexpected error occurs during login', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'password123' } }); const mockRes = createMockResponse(); validateAuthInput.mockReturnValue(null); User.findOne.mockImplementation(() => { throw new Error('Database error'); }); await login(mockReq, mockRes); expect(mockRes.status).toHaveBeenCalledWith(500); expect(mockRes.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during login' }); });
+
+test('should normalize email to lowercase and trim before querying user', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: '  Test@Example.COM  ', password: 'password123' } }); const mockRes = createMockResponse(); const mockUser = { _id: 'user-id', email: 'test@example.com', password: 'hashedPassword', isVerified: true }; validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); bcrypt.compare.mockResolvedValue(true); generateAccessToken.mockReturnValue('mock-access-token'); issueRefreshToken.mockResolvedValue(); toPublicUser.mockReturnValue({ id: 'user-id', email: 'test@example.com' }); await login(mockReq, mockRes); expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com', $or: [{ isVerified: true }, { isVerified: { $exists: false } }] }); });
+
+test('should return 500 when issuing refresh token fails', async () => { jest.clearAllMocks(); const mockReq = createMockRequest({ body: { email: 'test@example.com', password: 'password123' } }); const mockRes = createMockResponse(); const mockUser = { _id: 'user-id', email: 'test@example.com', password: 'hashedPassword', isVerified: true }; validateAuthInput.mockReturnValue(null); User.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(mockUser) }); bcrypt.compare.mockResolvedValue(true); generateAccessToken.mockReturnValue('mock-access-token'); issueRefreshToken.mockRejectedValue(new Error('Token error')); await login(mockReq, mockRes); expect(mockRes.status).toHaveBeenCalledWith(500); expect(mockRes.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during login' }); });
 
 // Function: refresh
 test('should return 401 when no refresh token cookie is present', async () => {
-  const req = createMockRequest({ cookies: {} });
+  const req = createMockRequest();
+  req.cookies = {};
   const res = createMockResponse();
   await refresh(req, res);
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Refresh token is required' });
+  expect(verifyRefreshToken).not.toHaveBeenCalled();
+  expect(RefreshToken.find).not.toHaveBeenCalled();
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-const { verifyRefreshToken } = jest.requireMock('../../utils/token');
-test('should return 401 when refresh token verification fails', async () => {
-  verifyRefreshToken.mockImplementation(() => { throw new Error('Invalid token'); });
-  const req = createMockRequest({ cookies: { refreshToken: 'invalid-token', refresh_token: 'invalid-token', refresh: 'invalid-token' } });
+test('should clear cookie and return 401 when refresh JWT is invalid or expired', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'bad-token' };
   const res = createMockResponse();
+  verifyRefreshToken.mockImplementation(() => { throw new Error('bad token'); });
   await refresh(req, res);
+  expect(res.clearCookie).toHaveBeenCalledWith(refreshCookieName, expect.any(Object));
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid or expired refresh token' });
-  expect(res.clearCookie).toHaveBeenCalled();
+  expect(RefreshToken.find).not.toHaveBeenCalled();
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-test('should revoke all sessions and return 401 when no matching stored token exists', async () => {
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
+test('should revoke all user tokens and return 401 when no matching active DB token exists', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'raw-token' };
+  const res = createMockResponse();
+  verifyRefreshToken.mockReturnValue({ sub: 'user-1' });
   RefreshToken.find.mockResolvedValue([]);
   RefreshToken.revokeAllForUser.mockResolvedValue();
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
-  const res = createMockResponse();
   await refresh(req, res);
-  expect(verifyRefreshToken).toHaveBeenCalledWith('valid-token');
-  expect(RefreshToken.find).toHaveBeenCalledWith({
-    userId: 'userId',
-    revoked: false,
-    expiresAt: { $gt: expect.any(Date) }
-  });
-  expect(RefreshToken.revokeAllForUser).toHaveBeenCalledWith('userId');
-  expect(res.clearCookie).toHaveBeenCalled();
+  expect(RefreshToken.find).toHaveBeenCalledWith({ userId: 'user-1', revoked: false, expiresAt: { $gt: expect.any(Date) } });
+  expect(RefreshToken.revokeAllForUser).toHaveBeenCalledWith('user-1');
+  expect(res.clearCookie).toHaveBeenCalledWith(refreshCookieName, expect.any(Object));
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Refresh token has been revoked' });
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken, compareRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-test('should revoke all sessions and return 401 when stored token hash does not match', async () => {
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
-  RefreshToken.find.mockResolvedValue([{ _id: 'doc1', tokenHash: 'hash1' }]);
-  compareRefreshToken.mockResolvedValue(false);
-  RefreshToken.revokeAllForUser.mockResolvedValue();
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
+test('should clear cookie and return 401 when user no longer exists', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'raw-token' };
   const res = createMockResponse();
-  await refresh(req, res);
-  expect(compareRefreshToken).toHaveBeenCalledWith('valid-token', 'hash1');
-  expect(RefreshToken.revokeAllForUser).toHaveBeenCalledWith('userId');
-  expect(res.clearCookie).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(401);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Refresh token has been revoked' });
-});
-
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken, compareRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-const User = jest.requireMock('../../models/User');
-test('should return 401 when the user for the refresh token no longer exists', async () => {
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
-  RefreshToken.find.mockResolvedValue([{ _id: 'doc1', tokenHash: 'hash1' }]);
+  verifyRefreshToken.mockReturnValue({ sub: 'user-1' });
+  RefreshToken.find.mockResolvedValue([{ _id: 'doc-1', tokenHash: 'hash-1' }]);
   compareRefreshToken.mockResolvedValue(true);
-  RefreshToken.findByIdAndUpdate.mockResolvedValue();
+  RefreshToken.findByIdAndUpdate.mockResolvedValue({});
   User.findById.mockResolvedValue(null);
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
-  const res = createMockResponse();
   await refresh(req, res);
-  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('doc1', { $set: { revoked: true } });
-  expect(User.findById).toHaveBeenCalledWith('userId');
-  expect(res.clearCookie).toHaveBeenCalled();
+  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('doc-1', { $set: { revoked: true } });
+  expect(User.findById).toHaveBeenCalledWith('user-1');
+  expect(res.clearCookie).toHaveBeenCalledWith(refreshCookieName, expect.any(Object));
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'User no longer exists' });
+  expect(generateAccessToken).not.toHaveBeenCalled();
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken, compareRefreshToken, generateAccessToken, issueRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-const User = jest.requireMock('../../models/User');
-test('should rotate refresh token and return new access token on valid refresh', async () => {
-  const user = { _id: 'userId', name: 'Test User', email: 'test@example.com' };
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
-  RefreshToken.find.mockResolvedValue([{ _id: 'doc1', tokenHash: 'hash1' }]);
+test('should refresh tokens successfully', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'raw-token' };
+  const res = createMockResponse();
+  const user = { _id: 'user-1', name: 'Alice' };
+  const publicUser = { id: 'user-1', name: 'Alice' };
+  verifyRefreshToken.mockReturnValue({ sub: 'user-1' });
+  RefreshToken.find.mockResolvedValue([{ _id: 'doc-1', tokenHash: 'hash-1' }]);
   compareRefreshToken.mockResolvedValue(true);
-  RefreshToken.findByIdAndUpdate.mockResolvedValue();
+  RefreshToken.findByIdAndUpdate.mockResolvedValue({});
   User.findById.mockResolvedValue(user);
   generateAccessToken.mockReturnValue('new-access-token');
   issueRefreshToken.mockResolvedValue();
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
-  const res = createMockResponse();
+  toPublicUser.mockReturnValue(publicUser);
   await refresh(req, res);
-  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('doc1', { $set: { revoked: true } });
+  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('doc-1', { $set: { revoked: true } });
   expect(generateAccessToken).toHaveBeenCalledWith(user);
-  expect(issueRefreshToken).toHaveBeenCalledWith(res, user, req, 'doc1');
+  expect(issueRefreshToken).toHaveBeenCalledWith(res, user, req, 'doc-1');
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({
-    success: true,
-    message: 'Access token refreshed',
-    accessToken: 'new-access-token',
-    user: expect.any(Object)
-  });
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Access token refreshed', accessToken: 'new-access-token', user: publicUser });
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-test('should handle unexpected database error during token lookup and return 401', async () => {
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
-  RefreshToken.find.mockRejectedValue(new Error('DB error'));
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
+test('should clear cookie and return 401 when an unexpected error occurs', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'raw-token' };
   const res = createMockResponse();
+  verifyRefreshToken.mockReturnValue({ sub: 'user-1' });
+  RefreshToken.find.mockRejectedValue(new Error('DB down'));
   await refresh(req, res);
-  expect(res.clearCookie).toHaveBeenCalled();
+  expect(res.clearCookie).toHaveBeenCalledWith(refreshCookieName, expect.any(Object));
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid or expired refresh token' });
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken, compareRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-test('should handle unexpected error during token comparison and return 401', async () => {
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
-  RefreshToken.find.mockResolvedValue([{ _id: 'doc1', tokenHash: 'hash1' }]);
-  compareRefreshToken.mockRejectedValue(new Error('Compare error'));
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
+test('should revoke all user tokens when candidate DB tokens do not bcrypt-match', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'raw-token' };
   const res = createMockResponse();
+  verifyRefreshToken.mockReturnValue({ sub: 'user-1' });
+  RefreshToken.find.mockResolvedValue([{ _id: 'doc-1', tokenHash: 'hash-1' }, { _id: 'doc-2', tokenHash: 'hash-2' }]);
+  compareRefreshToken.mockResolvedValue(false);
+  RefreshToken.revokeAllForUser.mockResolvedValue();
   await refresh(req, res);
-  expect(res.clearCookie).toHaveBeenCalled();
+  expect(compareRefreshToken).toHaveBeenCalledTimes(2);
+  expect(RefreshToken.findByIdAndUpdate).not.toHaveBeenCalled();
+  expect(RefreshToken.revokeAllForUser).toHaveBeenCalledWith('user-1');
+  expect(res.clearCookie).toHaveBeenCalledWith(refreshCookieName, expect.any(Object));
   expect(res.status).toHaveBeenCalledWith(401);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid or expired refresh token' });
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Refresh token has been revoked' });
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-  generateAccessToken: jest.fn(),
-  issueRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-  revokeAllForUser: jest.fn(),
-}));
-  findById: jest.fn(),
-}));
-const { verifyRefreshToken, compareRefreshToken, generateAccessToken, issueRefreshToken } = jest.requireMock('../../utils/token');
-const RefreshToken = jest.requireMock('../../models/RefreshToken');
-const User = jest.requireMock('../../models/User');
-test('should handle unexpected error during refresh token issuance and return 401', async () => {
-  const user = { _id: 'userId', name: 'Test User', email: 'test@example.com' };
-  verifyRefreshToken.mockReturnValue({ sub: 'userId' });
-  RefreshToken.find.mockResolvedValue([{ _id: 'doc1', tokenHash: 'hash1' }]);
-  compareRefreshToken.mockResolvedValue(true);
-  RefreshToken.findByIdAndUpdate.mockResolvedValue();
+test('should rotate the second matching candidate token', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'raw-token' };
+  const res = createMockResponse();
+  const user = { _id: 'user-1', name: 'Bob' };
+  const publicUser = { id: 'user-1', name: 'Bob' };
+  verifyRefreshToken.mockReturnValue({ sub: 'user-1' });
+  RefreshToken.find.mockResolvedValue([{ _id: 'doc-1', tokenHash: 'hash-1' }, { _id: 'doc-2', tokenHash: 'hash-2' }]);
+  compareRefreshToken.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  RefreshToken.findByIdAndUpdate.mockResolvedValue({});
   User.findById.mockResolvedValue(user);
   generateAccessToken.mockReturnValue('new-access-token');
-  issueRefreshToken.mockRejectedValue(new Error('Issue error'));
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token', refresh_token: 'valid-token' } });
+  issueRefreshToken.mockResolvedValue();
+  toPublicUser.mockReturnValue(publicUser);
+  await refresh(req, res);
+  expect(compareRefreshToken).toHaveBeenNthCalledWith(1, 'raw-token', 'hash-1');
+  expect(compareRefreshToken).toHaveBeenNthCalledWith(2, 'raw-token', 'hash-2');
+  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('doc-2', { $set: { revoked: true } });
+  expect(issueRefreshToken).toHaveBeenCalledWith(res, user, req, 'doc-2');
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Access token refreshed', accessToken: 'new-access-token', user: publicUser });
+});
+
+test('should not clear cookie when refresh token cookie is missing', async () => {
+  const req = createMockRequest();
+  req.cookies = {};
   const res = createMockResponse();
   await refresh(req, res);
-  expect(res.clearCookie).toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(401);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Invalid or expired refresh token' });
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Refresh token is required' });
+  expect(res.clearCookie).not.toHaveBeenCalled();
 });
 
 // Function: logout
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should clear cookie and return success when no refresh cookie is present', async () => {
-  const req = createMockRequest({ cookies: {} });
+test('should logout successfully without a refresh token', async () => {
+  const req = createMockRequest();
+  req.cookies = {};
   const res = createMockResponse();
-
   await logout(req, res);
-
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
+  expect(res.clearCookie).toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
+  expect(verifyRefreshToken).not.toHaveBeenCalled();
+  expect(RefreshToken.find).not.toHaveBeenCalled();
 });
 
-verifyRefreshToken: jest.fn(() => { throw new Error('Invalid token'); }),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should clear cookie and return success when refresh cookie is invalid', async () => {
-  const req = createMockRequest({ cookies: { refreshToken: 'invalid-token' } });
+test('should logout successfully when refresh token is invalid or expired', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'invalidToken' };
   const res = createMockResponse();
-
+  verifyRefreshToken.mockImplementation(() => { throw new Error('invalid token'); });
   await logout(req, res);
-
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
+  expect(verifyRefreshToken).toHaveBeenCalledWith('invalidToken');
+  expect(res.clearCookie).toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
+  expect(RefreshToken.find).not.toHaveBeenCalled();
 });
 
-let mockUpdatedTokenId = null;
-  verifyRefreshToken: jest.fn(() => ({ sub: 'user123' })),
-  compareRefreshToken: jest.fn(() => true),
-}));
-  find: jest.fn(() => Promise.resolve([{ _id: 'token1', tokenHash: 'hash' }])),
-  findByIdAndUpdate: jest.fn((id, update) => { mockUpdatedTokenId = id; return Promise.resolve(); }),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should revoke matching refresh token and return success for valid cookie', async () => {
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token' } });
+test('should logout successfully when no active database token matches', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'validToken' };
   const res = createMockResponse();
-
+  verifyRefreshToken.mockReturnValue({ sub: 'user1' });
+  RefreshToken.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
   await logout(req, res);
-
-  expect(mockUpdatedTokenId).toBe('token1');
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
-});
-
-let mockFindByIdAndUpdateCalled = false;
-  verifyRefreshToken: jest.fn(() => ({ sub: 'user123' })),
-  compareRefreshToken: jest.fn(() => false),
-}));
-  find: jest.fn(() => Promise.resolve([{ _id: 'token1', tokenHash: 'hash' }])),
-  findByIdAndUpdate: jest.fn(() => { mockFindByIdAndUpdateCalled = true; return Promise.resolve(); }),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should not revoke any token and return success when no stored token matches', async () => {
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token' } });
-  const res = createMockResponse();
-
-  await logout(req, res);
-
-  expect(mockFindByIdAndUpdateCalled).toBe(false);
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
-});
-
-let mockCompareCallCount = 0;
-let mockUpdatedTokenId = null;
-  verifyRefreshToken: jest.fn(() => ({ sub: 'user123' })),
-  compareRefreshToken: jest.fn(() => {
-    mockCompareCallCount++;
-    return mockCompareCallCount === 2;
-  }),
-}));
-  find: jest.fn(() => Promise.resolve([{ _id: 'token1', tokenHash: 'hash1' }, { _id: 'token2', tokenHash: 'hash2' }])),
-  findByIdAndUpdate: jest.fn((id, update) => { mockUpdatedTokenId = id; return Promise.resolve(); }),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should revoke the matching token among multiple candidates', async () => {
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token' } });
-  const res = createMockResponse();
-
-  await logout(req, res);
-
-  expect(mockUpdatedTokenId).toBe('token2');
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
-});
-
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should return 500 when an unexpected error occurs during logout', async () => {
-  const req = createMockRequest({ cookies: {} });
-  const res = createMockResponse();
-  res.clearCookie.mockImplementation(() => { throw new Error('clear error'); });
-
-  await logout(req, res);
-
-  expect(res.status).toHaveBeenCalledWith(500);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during logout' });
-});
-
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should return 500 when success response json throws', async () => {
-  const req = createMockRequest({ cookies: {} });
-  const res = createMockResponse();
-  let jsonCallCount = 0;
-  res.json.mockImplementation((arg) => {
-    jsonCallCount++;
-    if (jsonCallCount === 1) throw new Error('json error');
-    return res;
+  expect(verifyRefreshToken).toHaveBeenCalledWith('validToken');
+  expect(RefreshToken.find).toHaveBeenCalledWith({
+    userId: 'user1',
+    revoked: false,
+    expiresAt: { $gt: expect.any(Date) }
   });
+  expect(RefreshToken.findByIdAndUpdate).not.toHaveBeenCalled();
+  expect(res.clearCookie).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
+});
 
+test('should logout successfully when candidate tokens do not match', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'validToken' };
+  const res = createMockResponse();
+  verifyRefreshToken.mockReturnValue({ sub: 'user1' });
+  const candidate = { _id: 'id1', tokenHash: 'hash1' };
+  RefreshToken.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([candidate]) });
+  compareRefreshToken.mockResolvedValue(false);
   await logout(req, res);
+  expect(compareRefreshToken).toHaveBeenCalledWith('validToken', 'hash1');
+  expect(RefreshToken.findByIdAndUpdate).not.toHaveBeenCalled();
+  expect(res.clearCookie).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
+});
 
+test('should logout successfully and revoke the matching refresh token', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'validToken' };
+  const res = createMockResponse();
+  verifyRefreshToken.mockReturnValue({ sub: 'user1' });
+  const candidate = { _id: 'id1', tokenHash: 'hash1' };
+  RefreshToken.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([candidate]) });
+  compareRefreshToken.mockResolvedValue(true);
+  RefreshToken.findByIdAndUpdate.mockResolvedValue({});
+  await logout(req, res);
+  expect(compareRefreshToken).toHaveBeenCalledWith('validToken', 'hash1');
+  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('id1', { $set: { revoked: true } });
+  expect(res.clearCookie).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
+});
+
+test('should revoke the correct token when multiple candidates exist', async () => {
+  const req = createMockRequest();
+  req.cookies = { [refreshCookieName]: 'validToken' };
+  const res = createMockResponse();
+  verifyRefreshToken.mockReturnValue({ sub: 'user1' });
+  const candidate1 = { _id: 'id1', tokenHash: 'hash1' };
+  const candidate2 = { _id: 'id2', tokenHash: 'hash2' };
+  RefreshToken.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([candidate1, candidate2]) });
+  compareRefreshToken
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  RefreshToken.findByIdAndUpdate.mockResolvedValue({});
+  await logout(req, res);
+  expect(compareRefreshToken).toHaveBeenNthCalledWith(1, 'validToken', 'hash1');
+  expect(compareRefreshToken).toHaveBeenNthCalledWith(2, 'validToken', 'hash2');
+  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledTimes(1);
+  expect(RefreshToken.findByIdAndUpdate).toHaveBeenCalledWith('id2', { $set: { revoked: true } });
+  expect(res.clearCookie).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
+});
+
+test('should return internal server error when an unexpected error occurs', async () => {
+  const req = createMockRequest();
+  req.cookies = {};
+  const res = createMockResponse();
+  res.clearCookie.mockImplementation(() => { throw new Error('clearCookie failed'); });
+  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  await logout(req, res);
+  expect(consoleSpy).toHaveBeenCalledWith('Logout error:', expect.any(Error));
   expect(res.status).toHaveBeenCalledWith(500);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error during logout' });
+  expect(res.json).toHaveBeenCalledWith({
+    success: false,
+    message: 'Internal server error during logout'
+  });
+  consoleSpy.mockRestore();
 });
 
-verifyRefreshToken: jest.fn(() => ({ sub: 'user123' })),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(() => Promise.reject(new Error('db error'))),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should still clear cookie and return success when token lookup fails', async () => {
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token' } });
+test('should clear refresh cookie with correct options', async () => {
+  const req = createMockRequest();
+  req.cookies = {};
   const res = createMockResponse();
-
+  const cookieOptions = { httpOnly: true, secure: true };
+  getCookieOptions.mockReturnValue(cookieOptions);
   await logout(req, res);
-
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
+  expect(res.clearCookie).toHaveBeenCalledWith(refreshCookieName, cookieOptions);
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
 });
 
-verifyRefreshToken: jest.fn(),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should clear cookie and return success when cookies object is undefined', async () => {
-  const req = createMockRequest({ cookies: undefined });
+test('should handle missing cookies object gracefully', async () => {
+  const req = createMockRequest();
+  delete req.cookies;
   const res = createMockResponse();
-
   await logout(req, res);
-
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
-});
-
-verifyRefreshToken: jest.fn(() => ({ sub: 'user123' })),
-  compareRefreshToken: jest.fn(),
-}));
-  find: jest.fn(() => Promise.resolve([])),
-  findByIdAndUpdate: jest.fn(),
-}));
-  getCookieOptions: jest.fn(() => ({ httpOnly: true })),
-  refreshCookieName: 'refreshToken',
-}));
-
-test('should clear cookie and return success when no stored tokens exist', async () => {
-  const req = createMockRequest({ cookies: { refreshToken: 'valid-token' } });
-  const res = createMockResponse();
-
-  await logout(req, res);
-
-  expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', { httpOnly: true });
+  expect(res.clearCookie).toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Logout successful' });
 });
 
 // Function: forgotPassword
-test('should return 400 when email is missing', async () => { jest.clearAllMocks(); const req = createMockRequest(); req.body = {}; const res = createMockResponse(); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'A valid email is required' }); });
+test('should return 400 when email is missing', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = {}; await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'A valid email is required' }); });
 
-test('should return 400 for an invalid email format', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(false); const req = createMockRequest(); req.body = { email: 'not-an-email' }; const res = createMockResponse(); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'A valid email is required' }); });
+test('should return 400 when email is invalid', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'invalid-email' }; await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'A valid email is required' }); });
 
-test('should return generic success for an unregistered email', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); User.findOne.mockResolvedValue(null); User.findByIdAndUpdate.mockClear(); sendOtpEmail.mockClear(); const req = createMockRequest(); req.body = { email: 'missing@example.com' }; const res = createMockResponse(); await forgotPassword(req, res); expect(User.findOne).toHaveBeenCalledWith('missing@example.com'); expect(User.findByIdAndUpdate).not.toHaveBeenCalled(); expect(sendOtpEmail).not.toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'If this email is registered, a reset code has been sent.' }); });
+test('should return generic success when email is not registered', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'unknown@example.com' }; User.findOne = jest.fn().mockResolvedValue(null); User.findByIdAndUpdate = jest.fn(); sendOtpEmail = jest.fn(); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'If this email is registered, a reset code has been sent.' }); expect(User.findByIdAndUpdate).not.toHaveBeenCalled(); expect(sendOtpEmail).not.toHaveBeenCalled(); });
 
-test('should store OTP and send reset email for a registered email', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); if (generateOtpCode.mockReturnValue) generateOtpCode.mockReturnValue('123456'); const user = { _id: 'user123', email: 'user@example.com', name: 'Test User' }; User.findOne.mockResolvedValue(user); User.findByIdAndUpdate.mockResolvedValue(user); sendOtpEmail.mockResolvedValue(); const req = createMockRequest(); req.body = { email: 'user@example.com' }; const res = createMockResponse(); const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); await forgotPassword(req, res); expect(User.findOne).toHaveBeenCalledWith('user@example.com'); expect(User.findByIdAndUpdate).toHaveBeenCalledWith('user123', { $set: { otp: expect.any(String), otpExpiresAt: expect.any(Date), otpAttempts: 0 } }, { new: true }); expect(sendOtpEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'user@example.com', name: 'Test User', otp: expect.any(String), subject: 'Reset Your DevSure Password', heading: 'Password Reset Code' })); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'If this email is registered, a reset code has been sent.' }); logSpy.mockRestore(); });
+test('should normalize email before looking up the user', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'User@Example.COM' }; User.findOne = jest.fn().mockResolvedValue(null); await forgotPassword(req, res); expect(User.findOne).toHaveBeenCalledWith({ email: 'user@example.com' }); });
 
-test('should normalize email to lowercase before lookup', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); User.findOne.mockResolvedValue(null); const req = createMockRequest(); req.body = { email: 'USER@Example.COM' }; const res = createMockResponse(); await forgotPassword(req, res); expect(User.findOne).toHaveBeenCalledWith('user@example.com'); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'If this email is registered, a reset code has been sent.' }); });
+test('should save OTP and send reset email for an existing user', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'user@example.com' }; const user = { _id: 'userId', name: 'Test User' }; User.findOne = jest.fn().mockResolvedValue(user); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); sendOtpEmail = jest.fn().mockResolvedValue(); await forgotPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith('userId', { $set: { otp: expect.any(String), otpExpiresAt: expect.any(Date), otpAttempts: 0 } }, { new: true }); expect(sendOtpEmail).toHaveBeenCalledWith({ to: 'user@example.com', name: 'Test User', otp: expect.any(String), subject: 'Reset Your DevSure Password', heading: 'Password Reset Code' }); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'If this email is registered, a reset code has been sent.' }); });
 
-test('should process reset for an existing unverified user', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); const user = { _id: 'legacy123', email: 'legacy@example.com', name: 'Legacy User', isVerified: false }; User.findOne.mockResolvedValue(user); User.findByIdAndUpdate.mockResolvedValue(user); sendOtpEmail.mockResolvedValue(); const req = createMockRequest(); req.body = { email: 'legacy@example.com' }; const res = createMockResponse(); const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); await forgotPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith('legacy123', { $set: { otp: expect.any(String), otpExpiresAt: expect.any(Date), otpAttempts: 0 } }, { new: true }); expect(sendOtpEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'legacy@example.com', name: 'Legacy User', otp: expect.any(String), subject: 'Reset Your DevSure Password', heading: 'Password Reset Code' })); expect(res.status).toHaveBeenCalledWith(200); logSpy.mockRestore(); });
+test('should set OTP expiry based on OTP_TTL_MS', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'user@example.com' }; const now = new Date('2024-01-01T00:00:00.000Z'); const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(now.getTime()); const user = { _id: 'userId', name: 'Test User' }; User.findOne = jest.fn().mockResolvedValue(user); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); sendOtpEmail = jest.fn().mockResolvedValue(); await forgotPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith('userId', { $set: { otp: expect.any(String), otpExpiresAt: new Date(now.getTime() + OTP_TTL_MS), otpAttempts: 0 } }, { new: true }); dateNowSpy.mockRestore(); });
 
-test('should return 500 when user lookup fails unexpectedly', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); User.findOne.mockRejectedValue(new Error('database failure')); const req = createMockRequest(); req.body = { email: 'user@example.com' }; const res = createMockResponse(); const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); errorSpy.mockRestore(); });
+test('should return 500 when sending the reset email fails', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'user@example.com' }; User.findOne = jest.fn().mockResolvedValue({ _id: 'userId', name: 'Test User' }); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); sendOtpEmail = jest.fn().mockRejectedValue(new Error('Email service down')); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); });
 
-test('should return 500 when sending the reset email fails unexpectedly', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); if (generateOtpCode.mockReturnValue) generateOtpCode.mockReturnValue('123456'); User.findOne.mockResolvedValue({ _id: 'user123', email: 'user@example.com', name: 'Test User' }); User.findByIdAndUpdate.mockResolvedValue({}); sendOtpEmail.mockRejectedValue(new Error('mail failure')); const req = createMockRequest(); req.body = { email: 'user@example.com' }; const res = createMockResponse(); const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); logSpy.mockRestore(); errorSpy.mockRestore(); });
+test('should return 500 when user lookup throws an error', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'user@example.com' }; User.findOne = jest.fn().mockRejectedValue(new Error('DB error')); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); });
 
-test('should reset OTP attempts to zero for a repeat reset request', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); User.findOne.mockResolvedValue({ _id: 'user123', email: 'user@example.com', name: 'Test User' }); User.findByIdAndUpdate.mockResolvedValue({}); sendOtpEmail.mockResolvedValue(); const req = createMockRequest(); req.body = { email: 'user@example.com' }; const res = createMockResponse(); const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); await forgotPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith('user123', { $set: { otp: expect.any(String), otpExpiresAt: expect.any(Date), otpAttempts: 0 } }, { new: true }); logSpy.mockRestore(); });
-
-test('should use the generated OTP code in both storage and email', async () => { jest.clearAllMocks(); if (isValidEmail.mockReturnValue) isValidEmail.mockReturnValue(true); if (generateOtpCode.mockReturnValue) generateOtpCode.mockReturnValue('654321'); User.findOne.mockResolvedValue({ _id: 'user123', email: 'user@example.com', name: 'Test User' }); User.findByIdAndUpdate.mockResolvedValue({}); sendOtpEmail.mockResolvedValue(); const req = createMockRequest(); req.body = { email: 'user@example.com' }; const res = createMockResponse(); const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); await forgotPassword(req, res); const storedOtp = User.findByIdAndUpdate.mock.calls[0][1].$set.otp; expect(storedOtp).toEqual(expect.any(String)); expect(sendOtpEmail).toHaveBeenCalledWith(expect.objectContaining({ otp: storedOtp })); logSpy.mockRestore(); });
+test('should return 500 when saving the OTP fails', async () => { const req = createMockRequest(); const res = createMockResponse(); req.body = { email: 'user@example.com' }; User.findOne = jest.fn().mockResolvedValue({ _id: 'userId', name: 'Test User' }); User.findByIdAndUpdate = jest.fn().mockRejectedValue(new Error('Update failed')); sendOtpEmail = jest.fn(); await forgotPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); });
 
 // Function: resetPassword
-test('should reject reset when email, OTP code or new password is missing', async () => { const req = createMockRequest({ body: { code: '123456', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email, OTP code, and new password are required' }); });
+test('should reject reset password when required fields are missing', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '123456' }; const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Email, OTP code, and new password are required' }); })
 
-test('should reject reset when new password is shorter than 6 characters', async () => { const req = createMockRequest({ body: { email: 'test@example.com', code: '123456', newPassword: '12345' } }); const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'New password must be at least 6 characters' }); });
+test('should reject reset password when new password is too short', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '123456', newPassword: '12345' }; const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'New password must be at least 6 characters' }); })
 
-test('should reject reset when no OTP record exists for the normalized email', async () => { User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(null) }); const req = createMockRequest({ body: { email: ' TEST@Example.com ', code: '123456', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com' }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP expired or not found. Please request a new one.' }); });
+test('should reject reset password when no user or OTP exists', async () => { jest.restoreAllMocks(); jest.spyOn(User, 'findOne').mockReturnValue({ select: jest.fn().mockResolvedValue(null) }); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '123456', newPassword: 'newpass123' }; const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP expired or not found. Please request a new one.' }); })
 
-test('should clear OTP fields when the stored OTP has expired', async () => { const user = { _id: 'user-1', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() - 1000), otpAttempts: 0 }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); const req = createMockRequest({ body: { email: 'test@example.com', code: '123456', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith(user._id, { $set: { otp: null, otpExpiresAt: null, otpAttempts: 0 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP has expired. Please request a new one.' }); });
+test('should reject reset password when OTP has expired and clear OTP fields', async () => { jest.restoreAllMocks(); const user = { _id: 'user123', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() - 10000), otpAttempts: 0 }; jest.spyOn(User, 'findOne').mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue({}); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '123456', newPassword: 'newpass123' }; const res = createMockResponse(); await resetPassword(req, res); expect(updateSpy).toHaveBeenCalledWith(user._id, { $set: { otp: null, otpExpiresAt: null, otpAttempts: 0 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'OTP has expired. Please request a new one.' }); })
 
-test('should reject reset after too many incorrect OTP attempts', async () => { const user = { _id: 'user-1', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 5 }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); const req = createMockRequest({ body: { email: 'test@example.com', code: '123456', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith(user._id, { $set: { otp: null, otpExpiresAt: null, otpAttempts: 0 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Too many incorrect attempts. Please request a new OTP.' }); });
+test('should reject reset password when maximum attempts are reached and clear OTP fields', async () => { jest.restoreAllMocks(); const user = { _id: 'user123', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 5 }; jest.spyOn(User, 'findOne').mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue({}); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '123456', newPassword: 'newpass123' }; const res = createMockResponse(); await resetPassword(req, res); expect(updateSpy).toHaveBeenCalledWith(user._id, { $set: { otp: null, otpExpiresAt: null, otpAttempts: 0 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Too many incorrect attempts. Please request a new OTP.' }); })
 
-test('should increment attempts and report plural remaining attempts for an incorrect OTP', async () => { const user = { _id: 'user-1', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 2 }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); const req = createMockRequest({ body: { email: 'test@example.com', code: '000000', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith(user._id, { $inc: { otpAttempts: 1 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Incorrect OTP. 2 attempts remaining.' }); });
+test('should reject reset password when submitted OTP is incorrect and increment attempts', async () => { jest.restoreAllMocks(); const user = { _id: 'user123', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 1 }; jest.spyOn(User, 'findOne').mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue({}); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '000000', newPassword: 'newpass123' }; const res = createMockResponse(); await resetPassword(req, res); expect(updateSpy).toHaveBeenCalledWith(user._id, { $inc: { otpAttempts: 1 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Incorrect OTP. 3 attempts remaining.' }); })
 
-test('should increment attempts and report singular remaining attempt for an incorrect OTP', async () => { const user = { _id: 'user-1', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 4 }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); const req = createMockRequest({ body: { email: 'test@example.com', code: '000000', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(User.findByIdAndUpdate).toHaveBeenCalledWith(user._id, { $inc: { otpAttempts: 1 } }); expect(res.status).toHaveBeenCalledWith(400); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Incorrect OTP. 1 attempt remaining.' }); });
+test('should reset password successfully when OTP is valid', async () => { jest.restoreAllMocks(); const user = { _id: 'user123', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 0 }; const selectMock = jest.fn().mockResolvedValue(user); const findOneSpy = jest.spyOn(User, 'findOne').mockReturnValue({ select: selectMock }); const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue({}); const hashSpy = jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedPassword'); const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(); const req = createMockRequest(); req.body = { email: ' Test@Example.com ', code: ' 123456 ', newPassword: 'newpass123' }; const res = createMockResponse(); await resetPassword(req, res); expect(findOneSpy).toHaveBeenCalledWith({ email: 'test@example.com' }); expect(hashSpy).toHaveBeenCalledWith('newpass123', 12); expect(updateSpy).toHaveBeenCalledWith(user._id, { $set: { password: 'hashedPassword', otp: null, otpExpiresAt: null, otpAttempts: 0 } }); expect(revokeSpy).toHaveBeenCalledWith(user._id); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Password reset successfully. You can now sign in.' }); })
 
-test('should reset password successfully with a correct OTP', async () => { const user = { _id: 'user-1', email: 'test@example.com', otp: '123456', otpExpiresAt: new Date(Date.now() + 10000), otpAttempts: 1 }; User.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue(user) }); User.findByIdAndUpdate = jest.fn().mockResolvedValue({}); bcrypt.hash = jest.fn().mockResolvedValue('hashed-new-password'); RefreshToken.revokeAllForUser = jest.fn().mockResolvedValue({}); const req = createMockRequest({ body: { email: ' TEST@Example.com ', code: ' 123456 ', newPassword: 'newSecret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com' }); expect(bcrypt.hash).toHaveBeenCalledWith('newSecret1', 12); expect(User.findByIdAndUpdate).toHaveBeenCalledWith(user._id, { $set: { password: 'hashed-new-password', otp: null, otpExpiresAt: null, otpAttempts: 0 } }); expect(RefreshToken.revokeAllForUser).toHaveBeenCalledWith(user._id); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Password reset successfully. You can now sign in.' }); });
-
-test('should return 500 when reset password fails unexpectedly', async () => { jest.spyOn(console, 'error').mockImplementation(() => {}); User.findOne = jest.fn().mockImplementation(() => { throw new Error('DB failure'); }); const req = createMockRequest({ body: { email: 'test@example.com', code: '123456', newPassword: 'secret1' } }); const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); });
+test('should return internal server error when reset password throws unexpectedly', async () => { jest.restoreAllMocks(); jest.spyOn(console, 'error').mockImplementation(() => {}); jest.spyOn(User, 'findOne').mockImplementation(() => { throw new Error('DB failure'); }); const req = createMockRequest(); req.body = { email: 'test@example.com', code: '123456', newPassword: 'newpass123' }; const res = createMockResponse(); await resetPassword(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); })
 
 // Function: profile
-test('should return HTTP status 200 for an authenticated profile request', () => { const req = { user: { id: 'user-1', name: 'Jane Doe', email: 'jane@example.com' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.status).toHaveBeenCalledWith(200); });
+test('should return HTTP 200 status for an authenticated profile request', () => {
+  const user = { id: 'user-1', email: 'user@example.com' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
 
-test('should send a JSON response exactly once', () => { const req = { user: { id: 'user-2', name: 'John Smith', email: 'john@example.com' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json).toHaveBeenCalledTimes(1); });
+  profile(req, res);
 
-test('should include success true in the profile response body', () => { const req = { user: { id: 'user-3', name: 'Alice', email: 'alice@example.com' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true })); });
+  expect(res.status).toHaveBeenCalledWith(200);
+})
 
-test('should return the exact profile fetched success message', () => { const req = { user: { id: 'user-4', name: 'Bob', email: 'bob@example.com' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: 'Profile fetched successfully' })); });
+test('should return the exact successful profile response body', () => {
+  const user = { id: 'user-42', name: 'Ada', email: 'ada@example.com' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
 
-test('should return the authenticated user details from req.user', () => { const req = { user: { id: 'user-5', name: 'Carol', email: 'carol@example.com', role: 'admin' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ user: req.user })); });
+  profile(req, res);
 
-test('should preserve all fields in the authenticated user object', () => { const req = { user: { id: 'user-6', name: 'Dave', email: 'dave@example.com', role: 'editor', metadata: { plan: 'pro' } } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ user: expect.objectContaining({ id: 'user-6', name: 'Dave', email: 'dave@example.com', role: 'editor', metadata: { plan: 'pro' } }) })); });
+  expect(res.json).toHaveBeenCalledWith({
+    success: true,
+    message: 'Profile fetched successfully',
+    user
+  });
+})
 
-test('should not mutate req.user while building the profile response', () => { const originalUser = { id: 'user-7', name: 'Eve', email: 'eve@example.com' }; const req = { user: originalUser }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(req.user).toBe(originalUser); expect(req.user).toEqual({ id: 'user-7', name: 'Eve', email: 'eve@example.com' }); });
+test('should include success true in the profile response', () => {
+  const user = { id: 'user-7', email: 'seven@example.com' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
 
-test('should return the same user object reference from req.user', () => { const req = { user: { id: 'user-8', name: 'Frank', email: 'frank@example.com' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json.mock.calls[0][0].user).toBe(req.user); });
+  profile(req, res);
 
-test('should return only success, message, and user top-level response keys', () => { const req = { user: { id: 'user-9', name: 'Grace', email: 'grace@example.com' } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); const payload = res.json.mock.calls[0][0]; expect(Object.keys(payload).sort()).toEqual(['message', 'success', 'user']); });
+  const responseBody = res.json.mock.calls[0][0];
+  expect(responseBody.success).toBe(true);
+})
 
-test('should return a user profile containing nested fields', () => { const req = { user: { id: 'user-10', name: 'Heidi', email: 'heidi@example.com', roles: ['user', 'admin'], preferences: { theme: 'dark', notifications: true } } }; const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }; profile(req, res); expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: 'Profile fetched successfully', user: req.user })); });
+test('should return the exact profile fetched message', () => {
+  const user = { id: 'user-8', email: 'eight@example.com' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+
+  profile(req, res);
+
+  const responseBody = res.json.mock.calls[0][0];
+  expect(responseBody.message).toBe('Profile fetched successfully');
+})
+
+test('should return the authenticated user from req.user', () => {
+  const user = { id: 'user-9', email: 'nine@example.com', name: 'Nine' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+
+  profile(req, res);
+
+  const responseBody = res.json.mock.calls[0][0];
+  expect(responseBody.user).toBe(user);
+})
+
+test('should preserve all authenticated user fields in the profile response', () => {
+  const user = {
+    id: 'user-10',
+    email: 'ten@example.com',
+    name: 'Ten',
+    role: 'admin',
+    workspaceName: 'Acme Workspace',
+    createdAt: '2024-01-01T00:00:00.000Z'
+  };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+
+  profile(req, res);
+
+  const responseBody = res.json.mock.calls[0][0];
+  expect(responseBody.user).toEqual(user);
+})
+
+test('should return only success, message, and user fields', () => {
+  const user = { id: 'user-11', email: 'eleven@example.com' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+
+  profile(req, res);
+
+  const responseBody = res.json.mock.calls[0][0];
+  expect(Object.keys(responseBody).sort()).toEqual(['message', 'success', 'user']);
+})
+
+test('should call res.json exactly once', () => {
+  const user = { id: 'user-12', email: 'twelve@example.com' };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+
+  profile(req, res);
+
+  expect(res.json).toHaveBeenCalledTimes(1);
+})
+
+test('should return the value produced by res.json', () => {
+  const user = { id: 'user-13', email: 'thirteen@example.com' };
+  const req = { user };
+  const jsonResult = { returnedFromJson: true };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnValue(jsonResult)
+  };
+
+  const result = profile(req, res);
+
+  expect(result).toBe(jsonResult);
+})
+
+test('should not mutate the authenticated user object', () => {
+  const user = { id: 'user-14', email: 'fourteen@example.com', name: 'Fourteen' };
+  const originalUser = { ...user };
+  const req = { user };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+
+  profile(req, res);
+
+  expect(req.user).toBe(user);
+  expect(req.user).toEqual(originalUser);
+})
+
+// Function: saveWorkspaceName
+test('should reject a workspace name shorter than 2 characters', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: 'A' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+
+  await saveWorkspaceName(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Workspace name must be between 2 and 80 characters' });
+});
+
+test('should reject a workspace name longer than 80 characters', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: 'a'.repeat(81) };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+
+  await saveWorkspaceName(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Workspace name must be between 2 and 80 characters' });
+});
+
+test('should reject a missing workspace name', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = {};
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+
+  await saveWorkspaceName(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Workspace name must be between 2 and 80 characters' });
+});
+
+test('should trim the workspace name before saving', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: '  My Workspace  ' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+  const mockUser = { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: 'My Workspace', isVerified: true, toObject: function () { return { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: 'My Workspace', isVerified: true }; } };
+  const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue(mockUser);
+
+  await saveWorkspaceName(req, res);
+
+  expect(updateSpy).toHaveBeenCalledWith('user-1', { $set: { workspaceName: 'My Workspace' } }, { new: true, runValidators: true });
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: 'Workspace created successfully' }));
+  expect(res.json.mock.calls[0][0]).toHaveProperty('user');
+  updateSpy.mockRestore();
+});
+
+test('should return 404 when the authenticated user is not found', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: 'Team Alpha' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+  const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue(null);
+
+  await saveWorkspaceName(req, res);
+
+  expect(updateSpy).toHaveBeenCalledWith('user-1', { $set: { workspaceName: 'Team Alpha' } }, { new: true, runValidators: true });
+  expect(res.status).toHaveBeenCalledWith(404);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'User not found' });
+  updateSpy.mockRestore();
+});
+
+test('should save a valid workspace name successfully', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: 'Team Alpha' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+  const mockUser = { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: 'Team Alpha', isVerified: true, toObject: function () { return { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: 'Team Alpha', isVerified: true }; } };
+  const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue(mockUser);
+
+  await saveWorkspaceName(req, res);
+
+  expect(updateSpy).toHaveBeenCalledWith('user-1', { $set: { workspaceName: 'Team Alpha' } }, { new: true, runValidators: true });
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: 'Workspace created successfully' }));
+  expect(res.json.mock.calls[0][0]).toHaveProperty('user');
+  updateSpy.mockRestore();
+});
+
+test('should return 500 when updating the workspace name fails', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: 'Team Alpha' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockRejectedValue(new Error('database failure'));
+
+  await saveWorkspaceName(req, res);
+
+  expect(updateSpy).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Could not create your workspace' });
+  expect(consoleSpy).toHaveBeenCalled();
+  updateSpy.mockRestore();
+  consoleSpy.mockRestore();
+});
+
+test('should accept a workspace name with exactly 2 characters', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: 'AB' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+  const mockUser = { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: 'AB', isVerified: true, toObject: function () { return { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: 'AB', isVerified: true }; } };
+  const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue(mockUser);
+
+  await saveWorkspaceName(req, res);
+
+  expect(updateSpy).toHaveBeenCalledWith('user-1', { $set: { workspaceName: 'AB' } }, { new: true, runValidators: true });
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: 'Workspace created successfully' }));
+  updateSpy.mockRestore();
+});
+
+test('should accept a workspace name with exactly 80 characters', async () => {
+  jest.restoreAllMocks();
+  const workspaceName = 'a'.repeat(80);
+  const req = createMockRequest();
+  req.body = { workspaceName: workspaceName };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+  const mockUser = { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: workspaceName, isVerified: true, toObject: function () { return { _id: 'user-1', name: 'Test User', email: 'test@example.com', workspaceName: workspaceName, isVerified: true }; } };
+  const updateSpy = jest.spyOn(User, 'findByIdAndUpdate').mockResolvedValue(mockUser);
+
+  await saveWorkspaceName(req, res);
+
+  expect(updateSpy).toHaveBeenCalledWith('user-1', { $set: { workspaceName: workspaceName } }, { new: true, runValidators: true });
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: 'Workspace created successfully' }));
+  updateSpy.mockRestore();
+});
+
+test('should reject a whitespace-only workspace name', async () => {
+  jest.restoreAllMocks();
+  const req = createMockRequest();
+  req.body = { workspaceName: '   ' };
+  req.user = { id: 'user-1' };
+  const res = createMockResponse();
+
+  await saveWorkspaceName(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Workspace name must be between 2 and 80 characters' });
+});
 
 // Function: changePassword
-test('should return 400 when both passwords are missing', async () => {
-  jest.clearAllMocks();
+test('should reject change password when currentPassword is missing', async () => {
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = {};
+  req.body = { newPassword: 'newPass123' };
   req.user = { id: 'user1' };
+  const res = createMockResponse();
+
   await changePassword(req, res);
+
   expect(res.status).toHaveBeenCalledWith(400);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Current password and new password are required' });
 });
 
-test('should return 400 when current password is missing', async () => {
-  jest.clearAllMocks();
+test('should reject change password when newPassword is missing', async () => {
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { newPassword: 'newpass123' };
+  req.body = { currentPassword: 'oldPass123' };
   req.user = { id: 'user1' };
+  const res = createMockResponse();
+
   await changePassword(req, res);
+
   expect(res.status).toHaveBeenCalledWith(400);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Current password and new password are required' });
 });
 
-test('should return 400 when new password is missing', async () => {
-  jest.clearAllMocks();
+test('should reject change password when the new password is too short', async () => {
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'oldpass' };
+  req.body = { currentPassword: 'oldPass123', newPassword: '12345' };
   req.user = { id: 'user1' };
-  await changePassword(req, res);
-  expect(res.status).toHaveBeenCalledWith(400);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Current password and new password are required' });
-});
+  const res = createMockResponse();
 
-test('should return 400 when new password is too short', async () => {
-  jest.clearAllMocks();
-  const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'oldpass', newPassword: '12345' };
-  req.user = { id: 'user1' };
   await changePassword(req, res);
+
   expect(res.status).toHaveBeenCalledWith(400);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'New password must be at least 6 characters long' });
 });
 
-test('should return 400 when new password equals current password', async () => {
-  jest.clearAllMocks();
+test('should reject change password when the new password matches the current password', async () => {
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'samepass', newPassword: 'samepass' };
+  req.body = { currentPassword: 'samePass', newPassword: 'samePass' };
   req.user = { id: 'user1' };
+  const res = createMockResponse();
+
   await changePassword(req, res);
+
   expect(res.status).toHaveBeenCalledWith(400);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'New password must be different from current password' });
 });
 
-test('should return 404 when user is not found', async () => {
-  jest.clearAllMocks();
+test('should reject change password when the authenticated user is not found', async () => {
+  jest.restoreAllMocks();
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'oldpass', newPassword: 'newpass123' };
+  req.body = { currentPassword: 'oldPass123', newPassword: 'newPass123' };
   req.user = { id: 'user1' };
-  User.findById.mockReturnValue({ select: jest.fn().mockResolvedValue(null) });
+  const res = createMockResponse();
+  const select = jest.fn().mockResolvedValue(null);
+  const findSpy = jest.spyOn(User, 'findById').mockReturnValue({ select });
+
   await changePassword(req, res);
+
+  expect(findSpy).toHaveBeenCalledWith('user1');
+  expect(select).toHaveBeenCalledWith('+password');
   expect(res.status).toHaveBeenCalledWith(404);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'User not found' });
 });
 
-test('should return 401 when current password is incorrect', async () => {
-  jest.clearAllMocks();
+test('should reject change password when the current password is incorrect', async () => {
+  jest.restoreAllMocks();
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'wrongpass', newPassword: 'newpass123' };
+  req.body = { currentPassword: 'wrongPass', newPassword: 'newPass123' };
   req.user = { id: 'user1' };
-  const user = { password: 'hashedOld', save: jest.fn() };
-  User.findById.mockReturnValue({ select: jest.fn().mockResolvedValue(user) });
-  bcrypt.compare.mockResolvedValue(false);
+  const res = createMockResponse();
+  const user = { password: 'hashedOldPassword', save: jest.fn().mockResolvedValue(undefined) };
+  jest.spyOn(User, 'findById').mockReturnValue({ select: jest.fn().mockResolvedValue(user) });
+  jest.spyOn(bcrypt, 'compare').mockResolvedValue(false);
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue();
+
   await changePassword(req, res);
+
+  expect(bcrypt.compare).toHaveBeenCalledWith('wrongPass', 'hashedOldPassword');
+  expect(user.save).not.toHaveBeenCalled();
+  expect(revokeSpy).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Current password is incorrect' });
-  expect(user.save).not.toHaveBeenCalled();
 });
 
-test('should change password successfully and revoke sessions', async () => {
-  jest.clearAllMocks();
+test('should change password successfully', async () => {
+  jest.restoreAllMocks();
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'oldpass', newPassword: 'newpass123' };
+  req.body = { currentPassword: 'oldPass123', newPassword: 'newPass123' };
   req.user = { id: 'user1' };
-  const user = { password: 'hashedOld', save: jest.fn().mockResolvedValue(undefined) };
-  User.findById.mockReturnValue({ select: jest.fn().mockResolvedValue(user) });
-  bcrypt.compare.mockResolvedValue(true);
-  bcrypt.hash.mockResolvedValue('hashedNewPassword');
-  RefreshToken.revokeAllForUser.mockResolvedValue();
+  const res = createMockResponse();
+  const user = { password: 'hashedOldPassword', save: jest.fn().mockResolvedValue(undefined) };
+  jest.spyOn(User, 'findById').mockReturnValue({ select: jest.fn().mockResolvedValue(user) });
+  jest.spyOn(bcrypt, 'compare').mockResolvedValue(true);
+  jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashedNewPassword');
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue();
+
   await changePassword(req, res);
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Password changed successfully. Please login again.' });
-  expect(bcrypt.hash).toHaveBeenCalledWith('newpass123', 12);
+
+  expect(bcrypt.compare).toHaveBeenCalledWith('oldPass123', 'hashedOldPassword');
+  expect(bcrypt.hash).toHaveBeenCalledWith('newPass123', 12);
   expect(user.password).toBe('hashedNewPassword');
   expect(user.save).toHaveBeenCalled();
-  expect(RefreshToken.revokeAllForUser).toHaveBeenCalledWith('user1');
+  expect(revokeSpy).toHaveBeenCalledWith('user1');
   expect(res.clearCookie).toHaveBeenCalled();
+  expect(res.clearCookie.mock.calls[0][0]).toBe(refreshCookieName);
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Password changed successfully. Please login again.' });
 });
 
-test('should return 500 when an unexpected error occurs', async () => {
-  jest.clearAllMocks();
-  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+test('should return internal server error during password change', async () => {
+  jest.restoreAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.spyOn(User, 'findById').mockImplementation(() => { throw new Error('db down'); });
   const req = createMockRequest();
-  const res = createMockResponse();
-  res.status.mockReturnValue(res);
-  req.body = { currentPassword: 'oldpass', newPassword: 'newpass123' };
+  req.body = { currentPassword: 'oldPass123', newPassword: 'newPass123' };
   req.user = { id: 'user1' };
-  User.findById.mockImplementation(() => { throw new Error('DB error'); });
+  const res = createMockResponse();
+
   await changePassword(req, res);
+
   expect(res.status).toHaveBeenCalledWith(500);
   expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
-  errorSpy.mockRestore();
 });
 
 // Function: listSessions
-test('should return mapped active sessions', async () => { const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const sessions = [{ _id: { toString: () => 's1' }, userAgent: 'Agent A', ipAddress: '1.1.1.1', createdAt: '2024-01-02T00:00:00.000Z', expiresAt: '2024-01-03T00:00:00.000Z' }]; const lean = jest.fn().mockResolvedValue(sessions); const sort = jest.fn().mockReturnValue({ lean }); const find = jest.fn().mockReturnValue({ sort }); RefreshToken.find = find; await listSessions(req, res); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, sessions: [{ id: 's1', userAgent: 'Agent A', ipAddress: '1.1.1.1', createdAt: '2024-01-02T00:00:00.000Z', expiresAt: '2024-01-03T00:00:00.000Z' }] }); });
+test('should return active sessions with mapped fields and status 200', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const createdAt = new Date('2024-01-01T00:00:00.000Z');
+  const expiresAt = new Date('2024-02-01T00:00:00.000Z');
+  const sessions = [
+    { _id: { toString: () => 'session-1' }, userAgent: 'UA-1', ipAddress: '1.1.1.1', createdAt, expiresAt }
+  ];
+  const lean = jest.fn().mockResolvedValue(sessions);
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
 
-test('should return an empty sessions array when no active sessions exist', async () => { const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const lean = jest.fn().mockResolvedValue([]); const sort = jest.fn().mockReturnValue({ lean }); const find = jest.fn().mockReturnValue({ sort }); RefreshToken.find = find; await listSessions(req, res); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, sessions: [] }); });
+  await listSessions(req, res);
 
-test('should query only the authenticated user\'s non-revoked and non-expired sessions', async () => { const req = createMockRequest({ user: { id: 'user-42' } }); const res = createMockResponse(); const lean = jest.fn().mockResolvedValue([]); const sort = jest.fn().mockReturnValue({ lean }); const find = jest.fn().mockReturnValue({ sort }); RefreshToken.find = find; await listSessions(req, res); expect(find).toHaveBeenCalledWith({ userId: 'user-42', revoked: false, expiresAt: { $gt: expect.any(Date) } }); });
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({
+    success: true,
+    sessions: [
+      { id: 'session-1', userAgent: 'UA-1', ipAddress: '1.1.1.1', createdAt, expiresAt }
+    ]
+  });
+  find.mockRestore();
+});
 
-test('should sort sessions by creation date descending', async () => { const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const lean = jest.fn().mockResolvedValue([]); const sort = jest.fn().mockReturnValue({ lean }); const find = jest.fn().mockReturnValue({ sort }); RefreshToken.find = find; await listSessions(req, res); expect(sort).toHaveBeenCalledWith({ createdAt: -1 }); });
+test('should query only non-revoked, non-expired sessions for the authenticated user', async () => {
+  const req = createMockRequest({ user: { id: 'user-42' } });
+  const res = createMockResponse();
+  const lean = jest.fn().mockResolvedValue([]);
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
 
-test('should map multiple sessions and convert ids to strings', async () => { const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const sessions = [{ _id: { toString: () => 's1' }, userAgent: 'Agent A', ipAddress: '1.1.1.1', createdAt: '2024-01-02T00:00:00.000Z', expiresAt: '2024-01-03T00:00:00.000Z' }, { _id: { toString: () => 's2' }, userAgent: 'Agent B', ipAddress: '2.2.2.2', createdAt: '2024-01-01T00:00:00.000Z', expiresAt: '2024-01-04T00:00:00.000Z' }]; const lean = jest.fn().mockResolvedValue(sessions); const sort = jest.fn().mockReturnValue({ lean }); const find = jest.fn().mockReturnValue({ sort }); RefreshToken.find = find; await listSessions(req, res); expect(res.json).toHaveBeenCalledWith({ success: true, sessions: [{ id: 's1', userAgent: 'Agent A', ipAddress: '1.1.1.1', createdAt: '2024-01-02T00:00:00.000Z', expiresAt: '2024-01-03T00:00:00.000Z' }, { id: 's2', userAgent: 'Agent B', ipAddress: '2.2.2.2', createdAt: '2024-01-01T00:00:00.000Z', expiresAt: '2024-01-04T00:00:00.000Z' }] }); });
+  const before = Date.now();
+  await listSessions(req, res);
+  const after = Date.now();
 
-test('should return 500 when RefreshToken.find throws', async () => { const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); RefreshToken.find = jest.fn().mockImplementation(() => { throw new Error('db down'); }); await listSessions(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); expect(consoleErrorSpy).toHaveBeenCalled(); consoleErrorSpy.mockRestore(); });
+  expect(find).toHaveBeenCalledTimes(1);
+  const query = find.mock.calls[0][0];
+  expect(query.userId).toBe('user-42');
+  expect(query.revoked).toBe(false);
+  expect(query.expiresAt).toEqual({ $gt: expect.any(Date) });
+  const expiresAfter = query.expiresAt.$gt.getTime();
+  expect(expiresAfter).toBeGreaterThanOrEqual(before);
+  expect(expiresAfter).toBeLessThanOrEqual(after);
+  find.mockRestore();
+});
 
-test('should return 500 when lean rejects', async () => { const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const lean = jest.fn().mockRejectedValue(new Error('lean failed')); const sort = jest.fn().mockReturnValue({ lean }); RefreshToken.find = jest.fn().mockReturnValue({ sort }); await listSessions(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); expect(consoleErrorSpy).toHaveBeenCalled(); consoleErrorSpy.mockRestore(); });
+test('should sort sessions by createdAt descending', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const lean = jest.fn().mockResolvedValue([]);
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
 
-test('should return 500 when sort throws', async () => { const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const sort = jest.fn().mockImplementation(() => { throw new Error('sort failed'); }); RefreshToken.find = jest.fn().mockReturnValue({ sort }); await listSessions(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); expect(consoleErrorSpy).toHaveBeenCalled(); consoleErrorSpy.mockRestore(); });
+  await listSessions(req, res);
 
-test('should return 500 when session mapping fails unexpectedly', async () => { const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); const req = createMockRequest({ user: { id: 'user-1' } }); const res = createMockResponse(); const sessions = [{ _id: null, userAgent: 'Agent A', ipAddress: '1.1.1.1', createdAt: '2024-01-02T00:00:00.000Z', expiresAt: '2024-01-03T00:00:00.000Z' }]; const lean = jest.fn().mockResolvedValue(sessions); const sort = jest.fn().mockReturnValue({ lean }); RefreshToken.find = jest.fn().mockReturnValue({ sort }); await listSessions(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); expect(consoleErrorSpy).toHaveBeenCalled(); consoleErrorSpy.mockRestore(); });
+  expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+  find.mockRestore();
+});
+
+test('should return empty sessions array when no active sessions exist', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const lean = jest.fn().mockResolvedValue([]);
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
+
+  await listSessions(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, sessions: [] });
+  find.mockRestore();
+});
+
+test('should convert session _id to a string in the response', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const session = { _id: { toString: () => 'abc123' }, userAgent: 'UA', ipAddress: 'IP', createdAt: new Date(), expiresAt: new Date() };
+  const lean = jest.fn().mockResolvedValue([session]);
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
+
+  await listSessions(req, res);
+
+  const response = res.json.mock.calls[0][0];
+  expect(response.sessions[0].id).toBe('abc123');
+  expect(typeof response.sessions[0].id).toBe('string');
+  find.mockRestore();
+});
+
+test('should call lean to return plain session objects', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const lean = jest.fn().mockResolvedValue([]);
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
+
+  await listSessions(req, res);
+
+  expect(lean).toHaveBeenCalledTimes(1);
+  find.mockRestore();
+});
+
+test('should return 500 with internal server error when RefreshToken.find throws', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const find = jest.spyOn(RefreshToken, 'find').mockImplementation(() => {
+    throw new Error('database failure');
+  });
+
+  await listSessions(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
+  expect(consoleSpy).toHaveBeenCalled();
+  find.mockRestore();
+  consoleSpy.mockRestore();
+});
+
+test('should return 500 with internal server error when lean rejects', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const lean = jest.fn().mockRejectedValue(new Error('lean failure'));
+  const sort = jest.fn().mockReturnValue({ lean });
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({ sort });
+
+  await listSessions(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
+  expect(consoleSpy).toHaveBeenCalled();
+  find.mockRestore();
+  consoleSpy.mockRestore();
+});
+
+test('should return 500 with internal server error when sort throws', async () => {
+  const req = createMockRequest({ user: { id: 'user-1' } });
+  const res = createMockResponse();
+  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const find = jest.spyOn(RefreshToken, 'find').mockReturnValue({
+    sort: jest.fn(() => { throw new Error('sort failure'); })
+  });
+
+  await listSessions(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
+  expect(consoleSpy).toHaveBeenCalled();
+  find.mockRestore();
+  consoleSpy.mockRestore();
+});
 
 // Function: revokeAllSessions
-test('should revoke all sessions for the authenticated user', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined); await revokeAllSessions(req, res); expect(revokeSpy).toHaveBeenCalledTimes(1); expect(revokeSpy).toHaveBeenCalledWith('user-123'); });
+test('should revoke all sessions and return 200 success response', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined);
+  try {
+    await revokeAllSessions(req, res);
+    expect(revokeSpy).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ success: true, message: 'All sessions revoked successfully' });
+  } finally {
+    revokeSpy.mockRestore();
+  }
+});
 
-test('should clear the refresh token cookie after revoking sessions', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined); await revokeAllSessions(req, res); expect(res.clearCookie).toHaveBeenCalledTimes(1); });
+test('should call revokeAllForUser with the authenticated user id', async () => {
+  const req = { user: { id: 'user-456' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined);
+  try {
+    await revokeAllSessions(req, res);
+    expect(revokeSpy).toHaveBeenCalledWith('user-456');
+  } finally {
+    revokeSpy.mockRestore();
+  }
+});
 
-test('should return 200 with success message when revocation succeeds', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined); await revokeAllSessions(req, res); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'All sessions revoked successfully' }); });
+test('should clear the refresh token cookie on successful revocation', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined);
+  try {
+    await revokeAllSessions(req, res);
+    expect(res.clearCookie).toHaveBeenCalledTimes(1);
+  } finally {
+    revokeSpy.mockRestore();
+  }
+});
 
-test('should revoke sessions before clearing cookie and sending response', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined); await revokeAllSessions(req, res); expect(revokeSpy.mock.invocationCallOrder[0]).toBeLessThan(res.clearCookie.mock.invocationCallOrder[0]); expect(res.clearCookie.mock.invocationCallOrder[0]).toBeLessThan(res.status.mock.invocationCallOrder[0]); });
+test('should return the exact success JSON payload', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined);
+  try {
+    await revokeAllSessions(req, res);
+    expect(res.json).toHaveBeenCalledWith({
+      success: true,
+      message: 'All sessions revoked successfully'
+    });
+  } finally {
+    revokeSpy.mockRestore();
+  }
+});
 
-test('should return 500 when revoking sessions fails', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); const error = new Error('database unavailable'); jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(error); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeAllSessions(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); consoleSpy.mockRestore(); });
+test('should not return an error response when revocation succeeds', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockResolvedValue(undefined);
+  try {
+    await revokeAllSessions(req, res);
+    expect(res.status).not.toHaveBeenCalledWith(500);
+    expect(res.json).not.toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
+  } finally {
+    revokeSpy.mockRestore();
+  }
+});
 
-test('should log the error when revoking sessions fails', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); const error = new Error('db down'); jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(error); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeAllSessions(req, res); expect(consoleSpy).toHaveBeenCalledWith('Revoke all sessions error:', error); consoleSpy.mockRestore(); });
+test('should return 500 when revoking sessions fails', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const error = new Error('revoke failed');
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(error);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await revokeAllSessions(req, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
+  } finally {
+    revokeSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+});
 
-test('should not clear refresh cookie when revoking sessions fails', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(new Error('failure')); jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeAllSessions(req, res); expect(res.clearCookie).not.toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(500); });
+test('should log the original error when revoking sessions fails', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const error = new Error('database unavailable');
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(error);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await revokeAllSessions(req, res);
+    expect(errorSpy).toHaveBeenCalledWith('Revoke all sessions error:', error);
+  } finally {
+    revokeSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+});
 
-test('should handle non-Error rejection and return 500', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue('unexpected failure'); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeAllSessions(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); consoleSpy.mockRestore(); });
+test('should not clear the refresh cookie when revoking sessions fails', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(new Error('failure'));
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await revokeAllSessions(req, res);
+    expect(res.clearCookie).not.toHaveBeenCalled();
+  } finally {
+    revokeSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+});
 
-test('should not throw when revocation service rejects', async () => { jest.restoreAllMocks(); const req = { user: { id: 'user-123' } }; const res = createMockResponse(); res.clearCookie = jest.fn(); res.status = jest.fn().mockReturnThis(); res.json = jest.fn().mockReturnThis(); jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue(new Error('service failure')); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await expect(revokeAllSessions(req, res)).resolves.toBe(res); consoleSpy.mockRestore(); });
+test('should handle a non-Error rejection and return 500', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockRejectedValue('unexpected failure');
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await revokeAllSessions(req, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
+  } finally {
+    revokeSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+});
+
+test('should respond after awaiting the revocation service', async () => {
+  const req = { user: { id: 'user-123' } };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    clearCookie: jest.fn().mockReturnThis()
+  };
+  let resolveRevocation;
+  const revocationPromise = new Promise((resolve) => {
+    resolveRevocation = resolve;
+  });
+  const revokeSpy = jest.spyOn(RefreshToken, 'revokeAllForUser').mockReturnValue(revocationPromise);
+  try {
+    const controllerPromise = revokeAllSessions(req, res);
+    await Promise.resolve();
+    expect(res.json).not.toHaveBeenCalled();
+    resolveRevocation(undefined);
+    await controllerPromise;
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ success: true, message: 'All sessions revoked successfully' });
+  } finally {
+    revokeSpy.mockRestore();
+  }
+});
 
 // Function: revokeSession
-test('should return 404 when session is not found for authenticated user', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-1' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(null);
-  await revokeSession(req, res);
-  expect(RefreshToken.findOne).toHaveBeenCalledWith({ _id: 'session-1', userId: 'user-1' });
-  expect(res.status).toHaveBeenCalledWith(404);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Session not found' });
-});
+test('should revoke a session belonging to the authenticated user', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-123' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const tokenDoc = { revoked: false, save: jest.fn().mockResolvedValue(undefined) }; const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc); await revokeSession(req, res); expect(tokenDoc.revoked).toBe(true); expect(tokenDoc.save).toHaveBeenCalledTimes(1); expect(res.status).toHaveBeenCalledWith(200); expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Session revoked successfully' }); findOneSpy.mockRestore(); });
 
-test('should revoke an existing session successfully', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-1' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  const tokenDoc = { revoked: false, save: jest.fn().mockResolvedValue(undefined) };
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc);
-  await revokeSession(req, res);
-  expect(RefreshToken.findOne).toHaveBeenCalledWith({ _id: 'session-1', userId: 'user-1' });
-  expect(tokenDoc.revoked).toBe(true);
-  expect(tokenDoc.save).toHaveBeenCalledTimes(1);
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Session revoked successfully' });
-});
+test('should query the session by id and authenticated user id', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-abc' }; req.user = { id: 'user-xyz' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const tokenDoc = { revoked: false, save: jest.fn().mockResolvedValue(undefined) }; const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc); await revokeSession(req, res); expect(findOneSpy).toHaveBeenCalledWith({ _id: 'session-abc', userId: 'user-xyz' }); findOneSpy.mockRestore(); });
 
-test('should return 500 when session lookup fails', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-1' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  jest.spyOn(RefreshToken, 'findOne').mockRejectedValue(new Error('lookup failed'));
-  await revokeSession(req, res);
-  expect(consoleSpy).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(500);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
-});
+test('should return 404 when the session does not belong to the user', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'missing-session' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(null); await revokeSession(req, res); expect(res.status).toHaveBeenCalledWith(404); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Session not found' }); findOneSpy.mockRestore(); });
 
-test('should return 500 when saving the revoked session fails', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-1' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  const tokenDoc = { revoked: false, save: jest.fn().mockRejectedValue(new Error('save failed')) };
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc);
-  await revokeSession(req, res);
-  expect(tokenDoc.revoked).toBe(true);
-  expect(consoleSpy).toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(500);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' });
-});
+test('should not save when the session is not found', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'missing-session' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const saveMock = jest.fn(); const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(null); await revokeSession(req, res); expect(saveMock).not.toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(404); findOneSpy.mockRestore(); });
 
-test('should scope session lookup to the authenticated user', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-99' };
-  req.user = { id: 'user-99' };
-  const res = createMockResponse();
-  const tokenDoc = { revoked: false, save: jest.fn().mockResolvedValue(undefined) };
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc);
-  await revokeSession(req, res);
-  expect(RefreshToken.findOne).toHaveBeenCalledWith({ _id: 'session-99', userId: 'user-99' });
-  expect(res.status).toHaveBeenCalledWith(200);
-});
+test('should return 500 when the refresh token lookup throws', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-123' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const error = new Error('lookup failed'); const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockRejectedValue(error); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeSession(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); consoleSpy.mockRestore(); findOneSpy.mockRestore(); });
 
-test('should set revoked flag before saving the token document', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-1' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  const tokenDoc = { revoked: false, save: jest.fn().mockResolvedValue(undefined) };
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc);
-  await revokeSession(req, res);
-  expect(tokenDoc.revoked).toBe(true);
-  expect(tokenDoc.save).toHaveBeenCalledTimes(1);
-});
+test('should return 500 when saving the revoked session throws', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-123' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const error = new Error('save failed'); const tokenDoc = { revoked: false, save: jest.fn().mockRejectedValue(error) }; const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeSession(req, res); expect(res.status).toHaveBeenCalledWith(500); expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Internal server error' }); consoleSpy.mockRestore(); findOneSpy.mockRestore(); });
 
-test('should send success response only after session save resolves', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-1' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  const tokenDoc = { revoked: false, save: jest.fn().mockImplementation(async () => { expect(res.status).not.toHaveBeenCalled(); }) };
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc);
-  await revokeSession(req, res);
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ success: true, message: 'Session revoked successfully' });
-});
+test('should log the error when refresh token lookup fails', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-123' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const error = new Error('lookup failed'); const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockRejectedValue(error); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeSession(req, res); expect(consoleSpy).toHaveBeenCalledWith('Revoke session error:', error); consoleSpy.mockRestore(); findOneSpy.mockRestore(); });
 
-test('should return 404 when session belongs to another user', async () => {
-  const req = createMockRequest();
-  req.params = { id: 'session-2' };
-  req.user = { id: 'user-1' };
-  const res = createMockResponse();
-  jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(null);
-  await revokeSession(req, res);
-  expect(RefreshToken.findOne).toHaveBeenCalledWith({ _id: 'session-2', userId: 'user-1' });
-  expect(res.status).toHaveBeenCalledWith(404);
-  expect(res.json).toHaveBeenCalledWith({ success: false, message: 'Session not found' });
-});
+test('should log the error when saving the revoked session fails', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-123' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const error = new Error('save failed'); const tokenDoc = { revoked: false, save: jest.fn().mockRejectedValue(error) }; const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc); const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {}); await revokeSession(req, res); expect(consoleSpy).toHaveBeenCalledWith('Revoke session error:', error); consoleSpy.mockRestore(); findOneSpy.mockRestore(); });
+
+test('should mark the token as revoked before saving it', async () => { jest.restoreAllMocks(); const req = createMockRequest(); req.params = { id: 'session-123' }; req.user = { id: 'user-456' }; const res = createMockResponse(); res.status.mockReturnValue(res); res.json.mockReturnValue(res); const tokenDoc = { revoked: false }; tokenDoc.save = jest.fn().mockImplementation(() => { expect(tokenDoc.revoked).toBe(true); return Promise.resolve(); }); const findOneSpy = jest.spyOn(RefreshToken, 'findOne').mockResolvedValue(tokenDoc); await revokeSession(req, res); expect(tokenDoc.save).toHaveBeenCalledTimes(1); expect(res.status).toHaveBeenCalledWith(200); findOneSpy.mockRestore(); });

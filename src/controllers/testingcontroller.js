@@ -5,6 +5,8 @@ const {
 } = require("../services/sandboxFileService");
 
 const { runJestTests } = require("../services/sandboxJestService");
+const mongoose = require("mongoose");
+const Project = require("../models/Project");
 
 const {
   startTestingFlow,
@@ -65,9 +67,9 @@ function extractJsonArray(text) {
    TESTING FLOW CONTROLLERS
    ========================================================= */
 
-function startTesting(req, res) {
+async function startTesting(req, res) {
   try {
-    const { folderPath, entryFile, userStory, moduleIndex } = req.body;
+    const { folderPath, entryFile, userStory, moduleIndex, projectId } = req.body;
 
     if (!folderPath) {
       return res.status(400).json({
@@ -77,11 +79,39 @@ function startTesting(req, res) {
       });
     }
 
+    let changedFiles;
+    let testingFolderPath = folderPath;
+    if (projectId) {
+      if (!mongoose.isValidObjectId(projectId)) {
+        return res.status(404).json({ success: false, status: "PROJECT_NOT_FOUND", message: "Saved project not found" });
+      }
+      const project = await Project.findOne({ _id: projectId, userId: req.user.id })
+        .select("folderPath lastChangeSet")
+        .lean();
+      if (!project) {
+        return res.status(404).json({ success: false, status: "PROJECT_NOT_FOUND", message: "Saved project not found" });
+      }
+      testingFolderPath = project.folderPath;
+      const changedPaths = project.lastChangeSet?.changedFiles || [];
+      const deletedFiles = project.lastChangeSet?.deletedFiles || [];
+      changedFiles = [...changedPaths, ...deletedFiles];
+      if (changedFiles.length === 0) {
+        return res.status(200).json({
+          success: true,
+          status: "NO_CHANGED_FILES",
+          message: "No changed source files are waiting to be tested.",
+          changedFiles,
+          deletedFiles
+        });
+      }
+    }
+
     const result = startTestingFlow({
-      folderPath,
+      folderPath: testingFolderPath,
       entryFile,
       userStory,
-      moduleIndex
+      moduleIndex,
+      changedFiles
     });
 
     if (!result.success) {

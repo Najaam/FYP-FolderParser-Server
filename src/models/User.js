@@ -9,6 +9,13 @@ const userSchema = new mongoose.Schema(
       minlength: 2,
       maxlength: 80
     },
+    workspaceName: {
+      type: String,
+      trim: true,
+      minlength: 2,
+      maxlength: 80,
+      default: null
+    },
     email: {
       type: String,
       required: true,

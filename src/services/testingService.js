@@ -1,4 +1,5 @@
 const fs = require("fs");
+const path = require("path");
 const { analyzeEntryPointApiFlow } = require("./apiFlowService");
 const {
   addAnalysis,
@@ -6,7 +7,7 @@ const {
   updateAnalysis
 } = require("./userStoryAnalysisService");
 
-function startTestingFlow({ folderPath, entryFile, userStory, moduleIndex = 0 }) {
+function startTestingFlow({ folderPath, entryFile, userStory, moduleIndex = 0, changedFiles }) {
   const apiFlow = analyzeEntryPointApiFlow({
     folderPath,
     entryFile,
@@ -17,7 +18,27 @@ function startTestingFlow({ folderPath, entryFile, userStory, moduleIndex = 0 })
     return apiFlow;
   }
 
-  const modules = createTestingModules(apiFlow.apiFlows);
+  const apiFlows = Array.isArray(changedFiles)
+    ? apiFlow.apiFlows.filter((flow) => flowTouchesChangedFiles(flow, folderPath, changedFiles))
+    : apiFlow.apiFlows;
+
+  if (Array.isArray(changedFiles) && apiFlows.length === 0) {
+    return {
+      success: true,
+      status: "NO_CHANGED_MODULES",
+      message: "The saved project changed, but none of those files affect a testable API module.",
+      folderPath: apiFlow.folderPath,
+      entryFile: apiFlow.entryFile,
+      totalModules: 0,
+      totalApis: 0,
+      overallTotalApis: apiFlow.totalApis,
+      changedFiles,
+      analysisTargets: [],
+      apiFlows: []
+    };
+  }
+
+  const modules = createTestingModules(apiFlows);
 
   if (modules.length === 0) {
     return {
@@ -112,6 +133,24 @@ function startTestingFlow({ folderPath, entryFile, userStory, moduleIndex = 0 })
     analyzedFunctions,
     apiFlows: currentModule.apiFlows
   };
+}
+
+function flowTouchesChangedFiles(flow, folderPath, changedFiles) {
+  const changedPaths = new Set(changedFiles.map((filePath) => path.resolve(folderPath, filePath)));
+  const flowPaths = new Set([
+    flow.routeFile,
+    flow.controllerFile,
+    ...(flow.steps || []).map((step) => step.filePath),
+    ...getDependencyPaths(flow.dependencyTree)
+  ].filter(Boolean).map((filePath) => path.resolve(filePath)));
+  return Array.from(flowPaths).some((filePath) => changedPaths.has(filePath));
+}
+
+function getDependencyPaths(node, paths = []) {
+  if (!node || typeof node !== "object") return paths;
+  if (node.filePath) paths.push(node.filePath);
+  (node.dependencies || []).forEach((dependency) => getDependencyPaths(dependency, paths));
+  return paths;
 }
 
 function createTestingModules(apiFlows) {
